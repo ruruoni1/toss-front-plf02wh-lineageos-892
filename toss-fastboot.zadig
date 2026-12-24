@@ -1,0 +1,5 @@
+[device]
+Description = "USB download gadget"
+VID = 0x18D1
+PID = 0xD00D
+GUID = "{F72FE0D4-CBCB-407D-8814-9ED673D0DD6B}"

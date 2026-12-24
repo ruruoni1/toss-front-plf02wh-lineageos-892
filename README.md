@@ -1,0 +1,101 @@
+# 토스 프론트 1.5세대(PLF02WH · 펌웨어 892) → LineageOS 23.2 설치 기록
+
+> 단종(EOL) 대비로 **본인 소유** 토스 프론트 결제단말(Rockchip RK3399, 펌웨어 892)을
+> 순정 전체 백업한 뒤 **LineageOS 23.2 (Android 16) GSI** 를 올려 부팅에 성공한
+> 전 과정 기록과 도구 모음입니다.
+
+## 🖥️ 설치 도우미 프로그램 (가장 쉬운 방법)
+
+명령어를 몰라도 **버튼만 눌러 따라 할 수 있는 프로그램**을 함께 만들었습니다.
+
+![설치 도우미 화면](docs/app-screenshot.png)
+
+- 기기 USB 모드를 **실시간 감지**해, 지금 눌러야 할 버튼만 켜 줍니다(실수 방지).
+- **① 작업 모드 → ② 순정 백업(해시 검증) → ③ 설치(점검 후) → 첫 부팅** 순서를 자동 안내.
+- 사람이 하는 건 **전원 뽑았다 꽂기**뿐 — "지금 뽑으세요/꽂으세요"까지 안내하고 재연결을 자동 감지합니다.
+- **취소 / ↩ 정상으로 되돌리기 / 🆘 비상 복구** 버튼으로 실수도 되돌릴 수 있습니다.
+
+실행 방법은 두 가지입니다.
+
+- **파이썬 없이(권장)** — [릴리스](../../releases)의 `PLF02WH-Installer` 압축을 풀고 `PLF02WH-Installer.exe` 더블클릭.
+- **소스로 실행** — `pip install PySide6-Essentials pyusb libusb_package` 뒤 `python reader-892/installer_app_qt.py` (또는 `reader-892/설치도우미-실행.bat`).
+
+> 프로그램도 순정 writer 로더와 설치 이미지(GSI 빌드 결과)는 **각자 기기에서 만들어** exe 옆에 두어야 합니다(배포본·저장소에 미포함). 만드는 법은 아래 [GUIDE.md](GUIDE.md)에 있습니다.
+
+## 결과
+
+| 항목 | 값 |
+|---|---|
+| 기기 | 토스 프론트 1.5세대 · PLF02WH · RK3399 · 펌웨어 892 (Android 11 기반) |
+| 설치 OS | **LineageOS 23.2** (`23.2-...-VANILLA-EXT4-GSI`) · Android 16 (SDK 36) |
+| 부팅 | 첫 설정 통과 → **홈 화면 진입 성공**, 무정지 가동 확인 |
+| 마운트 | system(/)·vendor·odm(super 동적 파티션), /data 정상 |
+| 보안 | SELinux Enforcing |
+| 보호영역 | idbloader·uboot·trust **전 과정 미접촉** |
+| 복구 | 순정 eMMC 전체 비트단위 백업 보유 (벽돌 아님) |
+
+## 무엇을 했나 (요약)
+
+1. **순정 eMMC 전체 비트단위 백업** — 복구 보장(2회 교차검증, 해시 일치).
+2. **쓰기 가능한 RAM U-Boot 로더 제작** — 순정 U-Boot를 패치(읽기제한 해제, 쓰기 경로 보존)해
+   RAM에서만 실행. `fastboot` raw boot로 적재 후 `pyusb` rockusb로 R/W.
+3. **AVB/lock 우회(설계 의도대로)** — `security` 파티션을 비우면 U-Boot가 lock state를
+   못 읽어 "assume unlocked" → 자가서명 vbmeta(dm-verity off, flags=1) 수락.
+   정적 분석 + 실측으로 892에서 성립을 확인.
+4. **플래시 + 되읽기 검증** — `pyusb` rockusb `WRITE_LBA`로 super/boot/vbmeta 등 기록,
+   매 청크 `READ_LBA`로 되읽어 SHA256 대조. 보호영역은 호스트 가드가 원천 차단.
+5. **콜드 부팅으로 첫 부팅 완주** — 전원 완전 차단 후 재투입한 깨끗한 콜드 부팅이
+   첫 부팅(/data 초기화 등)을 끝까지 돌려 홈 화면 진입.
+
+## 👉 따라 하려면
+
+- **설치 도우미 프로그램** (위 참고) — 가장 쉬움. 버튼만 누르면 됩니다.
+- **[GUIDE.md — 설치 상세 가이드](GUIDE.md)** : 프로그램 없이 손으로 할 때의 단계별 명령·주의사항, writer 로더·설치 이미지 만드는 법.
+- **[tools/DOWNLOADS.md — 준비물 다운로드](tools/DOWNLOADS.md)** : 필요한 프로그램 공식 링크·체크섬.
+
+자세한 경과(조사·실험 전체)는 [작업기록](PLF02WH_892_개조_작업기록_2026-12-21.md)과
+[플래시 계획](PLF02WH_892_플래시계획_2026-12-23.md)에 시간순으로 정리돼 있습니다.
+
+## 안전 · 법적 고지
+
+- **본인 소유의 단종 기기**를 대상으로 한 개인 연구/백업 기록입니다.
+- **순정 펌웨어 바이너리(토스/제조사)는 이 저장소에 포함하지 않습니다.**
+  로더·드라이버·eMMC 덤프·`*.img` 등은 모두 제외했습니다. 각자 **본인 기기에서** 백업해야 합니다.
+- 보호영역(idbloader·uboot·trust)은 전 과정에서 쓰지 않았습니다.
+- 결제 서비스에 쓰는 기기를 그대로 개조하는 용도가 아닙니다. 따라 하다 생기는 손상·손실의 책임은 본인에게 있습니다.
+- **단말기를 인터넷에 연결하면** OTA로 롤백/재잠금이 일어날 수 있으니, 개조 전·중에는 네트워크를 연결하지 않는 것을 권장합니다.
+
+## 먼저 나온 공개 작업들 (감사)
+
+본 기록은 아래 선행 공개 프로젝트들에 크게 빚지고 있습니다.
+
+- [kyseong00/toss-front-lineageos-builder](https://github.com/kyseong00/toss-front-lineageos-builder) — 603/761 빌더.
+- [lovebycoma/tf-fw-tool](https://github.com/lovebycoma/tf-fw-tool) — LineageOS 23.2 GSI, 799 실기 검증. 본 작업의 핵심 전략(**security 비움 → unlocked**)을 실증한 도구.
+- [luftaquila PLF OS 가이드](https://github.com/luftaquila) — RK3399 토스 프론트 개조 가이드.
+- [FLOVER124/toss-front-plf02wh-lineageos-guide](https://github.com/FLOVER124/toss-front-plf02wh-lineageos-guide) — 설치 전제조건 가이드.
+- [Rockchip rkdeveloptool](https://github.com/rockchip-linux/rkdeveloptool) · [rkbin](https://github.com/rockchip-linux/rkbin)
+
+## 구성
+
+```
+README.md                         이 문서
+PLF02WH_892_개조_작업기록_*.md     전체 조사·실험·성공 기록(시간순)
+PLF02WH_892_플래시계획_*.md        설치 플래시 계획서
+reader-892/                       도구 모음 (파이썬)
+  installer_app_qt.py             ★ 설치 도우미 프로그램 (Qt 화면)
+  installer_engine.py             도우미 엔진 (모드 감지·작업 실행)
+  whatmode.py                     현재 USB 모드 확인
+  build_writer.py                 쓰기가능 RAM 로더 빌드
+  stage2b_flash.py                LineageOS 전 파티션 플래시 + 되읽기 검증
+  backup_full.py                  순정 eMMC 전체 백업
+  enter_writer_rawboot.py         fastboot → writer 로더 적재
+  device_reset.py                 로더/기기 재부팅
+  stage2a_vbmeta_security.py      자가서명 vbmeta + security=0 지속성 테스트
+  build_exe.bat / 설치도우미-실행.bat   exe 빌드 / 실행기
+docs/app-screenshot.png           설치 도우미 화면
+evidence-2026-12-21/              RKDevTool 등 과정 스크린샷
+```
+
+> 순정 펌웨어/로더/드라이버/eMMC 덤프 등 대용량·바이너리·저작권 자산은
+> `.gitignore`로 저장소에서 제외했습니다. 완성된 `.exe`는 저장소가 아니라
+> **GitHub 릴리스**로 배포합니다(용량이 커서 git에 넣지 않음).

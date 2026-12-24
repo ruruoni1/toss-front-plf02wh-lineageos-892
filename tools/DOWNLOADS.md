@@ -1,0 +1,39 @@
+# 준비물 — 공식 다운로드 링크 · 체크섬
+
+> 이 저장소는 **외부 프로그램 바이너리와 순정 펌웨어를 포함하지 않습니다.**
+> (저작권·배포 문제 + 기기마다 값이 다름). 아래 공식 출처에서 직접 받으세요.
+> 받은 뒤 가능한 항목은 **sha256을 꼭 대조**하세요.
+
+## PC 도구
+
+| 프로그램 | 용도 | 공식 출처 |
+|---|---|---|
+| **Python 3** | 스크립트 실행 | https://www.python.org/downloads/ |
+| pyusb / libusb_package / capstone | USB·디스어셈블 | `pip install pyusb libusb_package capstone` |
+| **platform-tools** (adb/fastboot) | 모드 전환·디버깅 | https://developer.android.com/tools/releases/platform-tools |
+| **Zadig 2.9** | USB 드라이버 → WinUSB | https://zadig.akeo.ie/ |
+| **Rust / cargo** | tf-fw-tool 빌드 | https://rustup.rs/ |
+| RKDevTool 2.96 (선택) | 파티션 GUI 확인 | Rockchip 배포(커뮤니티 미러). 쓰기 기능은 사용하지 않음 |
+| Rockchip USB Driver (선택) | RKDevTool용 | Rockchip DriverAssistant |
+
+## 설치 이미지 빌드 재료
+
+| 항목 | 출처 / 값 |
+|---|---|
+| **tf-fw-tool** (빌드 도구) | https://github.com/lovebycoma/tf-fw-tool |
+| **LineageOS 23.2 GSI** (MisterZtr, VANILLA-EXT4) | SourceForge `misterztr-gsi` 배포. 파일 예: `LineageOS-23.2-20260524-VANILLA-EXT4-GSI.7z` |
+| └ sha256 (위 파일) | `4eba20225472917923c4ba6f2367ba99babcd4c847b03ddd97c315745c54c2da` |
+| rkdeveloptool / rkbin (참고) | https://github.com/rockchip-linux/rkdeveloptool · https://github.com/rockchip-linux/rkbin |
+
+> ⚠️ **GSI는 날짜·버전이 바뀝니다.** 받을 때 배포처의 최신 sha256을 확인하세요. 위 해시는 특정 빌드(20260524) 기준입니다.
+
+## 각자 기기에서 직접 만들어야 하는 것 (배포 불가)
+
+| 항목 | 만드는 법 |
+|---|---|
+| `stock-full-emmc-892-dumpN.img` | [GUIDE.md](../GUIDE.md) 2단계 — writer 로더로 전체 백업 |
+| `stock-uboot-892.img` | 백업/순정 로더에서 `uboot` 파티션(LBA 16384, 4MiB) 추출 |
+| `reader-892-writer.uImage` | `build_writer.py`로 **본인 순정 U-Boot**를 패치해 생성 |
+| super/boot/vbmeta/gpt (설치본) | tf-fw-tool로 **본인 백업 + GSI**에서 빌드 |
+
+이 파일들은 순정 펌웨어에서 파생되므로 **공개 배포하지 않습니다.** 각자 본인 기기에서 생성하세요.

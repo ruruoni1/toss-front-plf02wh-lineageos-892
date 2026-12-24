@@ -1,0 +1,24 @@
+# 로컬 설정 (커밋하지 않음)
+.claude/
+
+# 대용량/바이너리 아티팩트 — 저장소 밖에 별도 보관 (eMMC 덤프, 드라이버, 로더, RAM reader 이미지 등)
+*.zip
+*.exe
+*.bin
+*.uImage
+*.Image
+*.img
+usb_driver_r13/
+
+# 파이썬 캐시
+__pycache__/
+*.pyc
+
+# PyInstaller 빌드 산출물 (대용량 — 저장소 밖)
+build/
+dist/
+*.spec
+build_exe.log
+
+# 타인 저작물(원문) — 저장소 제외, 링크로 대체
+reference-2026-12-21/luftaquila-plf-os-guide.md
