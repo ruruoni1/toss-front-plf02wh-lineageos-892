@@ -21,11 +21,11 @@
 | 항목 | 출처 / 값 |
 |---|---|
 | **tf-fw-tool** (빌드 도구) | https://github.com/lovebycoma/tf-fw-tool |
-| **LineageOS 23.2 GSI** (MisterZtr, VANILLA-EXT4) | SourceForge `misterztr-gsi` 배포. 파일 예: `LineageOS-23.2-20260524-VANILLA-EXT4-GSI.7z` |
-| └ sha256 (위 파일) | `4eba20225472917923c4ba6f2367ba99babcd4c847b03ddd97c315745c54c2da` |
+| **LineageOS 23.2 GSI** (MisterZtr, **GAPPS**-EXT4) | [LineageOS-23.2-20260524-GAPPS-EXT4-GSI.7z](https://sourceforge.net/projects/misterztr-gsi/files/LineageOS/Android%2016/LineageOS-23.2-20260524-GAPPS-EXT4-GSI.7z/download) |
+| └ sha256 (위 파일) | `22b3c069445cc3d54819361a1636f7b27ff455dc547f300b868cecddb1b2e22d` |
 | rkdeveloptool / rkbin (참고) | https://github.com/rockchip-linux/rkdeveloptool · https://github.com/rockchip-linux/rkbin |
 
-> ⚠️ **GSI는 날짜·버전이 바뀝니다.** 받을 때 배포처의 최신 sha256을 확인하세요. 위 해시는 특정 빌드(20260524) 기준입니다.
+> ⚠️ **GSI는 날짜·버전이 바뀝니다.** 설치 도우미 v1.1은 위 파일(20260524 구글 포함판)로 만든 이미지만 설치합니다.
 
 ## 각자 기기에서 직접 만들어야 하는 것 (배포 불가)
 

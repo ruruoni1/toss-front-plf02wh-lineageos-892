@@ -15,6 +15,9 @@ if len(sys.argv) >= 3 and sys.argv[1] == "--run-script":
     _script = sys.argv[2]
     sys.argv = [_script] + sys.argv[3:]
     sys.path.insert(0, os.path.dirname(_script))
+    for _s in (sys.stdout, sys.stderr):   # exe 는 PYTHONUTF8 을 따르지 않으므로 여기서 고정
+        if _s is not None:
+            _s.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     import runpy
     runpy.run_path(_script, run_name="__main__")
     sys.exit(0)
@@ -67,6 +70,7 @@ LOGCOL = {"t": "#cdd7e6", "g": "#86efac", "y": "#fcd34d"}
 
 class Installer(QtWidgets.QWidget):
     sig_ask_flash = Signal()
+    sig_ask_restore = Signal()
 
     def __init__(self):
         super().__init__()
@@ -78,6 +82,7 @@ class Installer(QtWidgets.QWidget):
         self._mode = "___"
         self._action = None
         self.sig_ask_flash.connect(self.on_ask_flash)
+        self.sig_ask_restore.connect(self.on_ask_restore)
         self._build()
         self.setStyleSheet(QSS)
 
@@ -105,7 +110,7 @@ class Installer(QtWidgets.QWidget):
         tb.addSpacing(6)
         tb.addWidget(QtWidgets.QLabel("토스프론트 리니지OS 설치 도우미  ·  PLF02WH(892)", objectName="title"))
         tb.addStretch(1)
-        tb.addWidget(QtWidgets.QLabel("v1", objectName="ver"))
+        tb.addWidget(QtWidgets.QLabel(E.VERSION, objectName="ver"))
         cv.addWidget(tbar)
 
         # 본문
@@ -201,7 +206,7 @@ class Installer(QtWidgets.QWidget):
                                   "QPushButton:disabled{background:#f2f3f5;color:#b9c0c9;}")
         self.cancel.clicked.connect(self.on_cancel)
         fl.addWidget(self.recover); fl.addWidget(self.cancel); fl.addStretch(1)
-        fl.addWidget(QtWidgets.QLabel("인터넷 연결 금지 · 순정 백업이 복구를 보장", objectName="note"))
+        fl.addWidget(QtWidgets.QLabel("설치가 끝날 때까지 인터넷 연결 금지 · 순정 백업을 꼭 보관하세요", objectName="note"))
         cv.addWidget(foot)
 
     # ---------- 로그 ----------
@@ -212,10 +217,10 @@ class Installer(QtWidgets.QWidget):
     # ---------- 백그라운드 ----------
     def _poller(self):
         while True:
-            key, _ = E.mode_key()
-            if self.ctrl.flags["await_power"] and key is not None:
-                self.ctrl.flags["await_power"] = False
-            self._mode = key
+            f = self.ctrl.flags
+            if not (f["flashing"] or f["restoring"] or f["backing"]):   # 전송 중에는 USB를 건드리지 않는다
+                self._mode = E.mode_key()[0]
+                self.ctrl.seen(self._mode)
             time.sleep(0.4)
 
     def _pump(self):
@@ -247,18 +252,16 @@ class Installer(QtWidgets.QWidget):
                 badge.setStyleSheet("background:#dde3ec; color:#67727f; border-radius:12px; font-weight:700;")
                 nm.setStyleSheet("color:#8a94a1;")
         self.bar.setVisible(d["kind"] == "progress")
-        busy = self.ctrl.flags["busy"]; await_p = self.ctrl.flags["await_power"]
+        busy = self.ctrl.flags["busy"]
         if d["btn"]:
             txt, act, en = d["btn"]
             self.action.setText(txt); self.action.setEnabled(en and not busy); self._action = act
         else:
-            self.action.setText("자동 진행 중…" if busy or await_p else "대기 중")
+            self.action.setText("자동 진행 중…" if busy else "대기 중")
             self.action.setEnabled(False); self._action = None
         # 취소 버튼
         if busy:
-            self.cancel.setText("■ 설치 중단" if self.ctrl.flags["flashing"] else "■ 중단"); self.cancel.setEnabled(True)
-        elif await_p:
-            self.cancel.setText("취소"); self.cancel.setEnabled(True)
+            self.cancel.setText("■ 기록 중단" if self.ctrl.flags["flashing"] or self.ctrl.flags["restoring"] else "■ 중단"); self.cancel.setEnabled(not self.ctrl.flags["rebooting"])
         elif mode in (E.FASTBOOT, E.LOADER):
             self.cancel.setText("↩ 정상으로 되돌리기"); self.cancel.setEnabled(True)
         else:
@@ -277,9 +280,35 @@ class Installer(QtWidgets.QWidget):
             self._log_line("t", "취소했습니다."); return
         if a == "install":
             threading.Thread(target=self._install_worker, daemon=True).start(); return
-        fn = {"enter_loader": self.ctrl.enter_loader, "raw_boot": self.ctrl.raw_boot,
+        if a == "pick_image":
+            self.pick_image(); return
+        fn = {"continue_boot": self.ctrl.continue_boot, "enter_loader": self.ctrl.enter_loader, "raw_boot": self.ctrl.raw_boot,
               "backup": self.ctrl.backup}.get(a)
         if fn: threading.Thread(target=fn, daemon=True).start()
+
+    def pick_image(self):
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "설치 이미지 폴더 고르기 (lineageos-23.2-…)", E.BASE)
+        if not d: return
+        st = E.image_status(d)
+        if st == "ok":
+            E.CFG["install_out"] = os.path.abspath(d); self._log_line("g", "[OK] 설치 이미지: " + d)
+        else:
+            self._log_line("y", "구글 없는 이전 판입니다. GUIDE.md 3단계로 새로 만드세요" if st == "old"
+                           else "설치 이미지 폴더가 아닙니다: " + d)
+
+    def _restore_worker(self):
+        if self.ctrl.restore_check():
+            self.sig_ask_restore.emit()
+        else:
+            self.logq.put(("y", "점검 실패 — 복구를 시작하지 않았습니다"))
+
+    def on_ask_restore(self):
+        if self._ask("순정 복구 확인",
+                     "점검을 통과했습니다.\n\n리니지OS와 그 안의 앱·사진·설정이 모두 지워지고\n"
+                     "순정 상태로 돌아갑니다.\n\n복구를 시작할까요?"):
+            threading.Thread(target=self.ctrl.recover, daemon=True).start()
+        else:
+            self._log_line("t", "복구 취소됨")
 
     def _install_worker(self):
         if self.ctrl.install_check():
@@ -289,27 +318,36 @@ class Installer(QtWidgets.QWidget):
 
     def on_ask_flash(self):
         if self._ask("설치 확인",
-                     "점검을 통과했습니다.\n\n이제 실제 설치를 시작하면 기기 저장소에 쓰기가 되어\n"
-                     "되돌릴 수 없습니다. (순정 백업으로 복구는 가능)\n\n설치를 시작할까요?"):
+                     "점검을 통과했습니다.\n\n구글 플레이스토어가 포함된 LineageOS 23.2를 설치합니다.\n"
+                     "기기 안의 앱·사진·설정은 모두 지워집니다.\n(이미 리니지OS를 쓰고 있어도 지워집니다)\n\n"
+                     "설치를 시작할까요?"):
             threading.Thread(target=self.ctrl.install_flash, daemon=True).start()
         else:
             self._log_line("t", "설치 취소됨")
 
     def on_recover(self):
-        if self._ask("비상 복구", "순정 백업으로 복원을 시작할까요?\n(로더 모드에서만 동작)"):
-            threading.Thread(target=self.ctrl.recover, daemon=True).start()
+        if self._mode != E.LOADER or self.ctrl.flags["busy"]:
+            self._log_line("y", "비상 복구는 작업 모드(로더)에서, 다른 작업이 없을 때만 할 수 있습니다."); return
+        if self._ask("비상 복구", "순정 백업으로 되돌리기 전에 점검부터 할까요?\n(점검은 기기에 아무것도 쓰지 않습니다)"):
+            threading.Thread(target=self._restore_worker, daemon=True).start()
+
+    def closeEvent(self, ev):
+        if self.ctrl.flags["busy"]:
+            QtWidgets.QMessageBox.warning(self, "아직 닫을 수 없습니다",
+                                          "작업이 진행 중입니다. 끝날 때까지 기다리거나 '중단'을 먼저 누르세요.")
+            ev.ignore()
+        else:
+            ev.accept()
 
     def on_cancel(self):
         f = self.ctrl.flags
         if f["busy"]:
-            if f["flashing"] and not self._ask(
-                    "설치 중단 주의",
-                    "설치(쓰기) 도중 중단하면 기기가 불완전 상태가 될 수 있습니다.\n"
-                    "이후 '비상 복구'나 순정 백업으로 되돌릴 수 있습니다.\n\n그래도 중단할까요?"):
+            if (f["flashing"] or f["restoring"]) and not self._ask(
+                    "기록 중단 주의",
+                    "기기에 쓰는 도중 중단하면 기기가 켜지지 않을 수 있습니다.\n"
+                    "그때는 전원을 뽑지 말고 같은 작업을 다시 하거나 '비상 복구'를 하세요.\n\n그래도 중단할까요?"):
                 return
             self.ctrl.request_cancel(); return
-        if f["await_power"]:
-            f["await_power"] = False; self._log_line("t", "대기를 취소했습니다."); return
         mode = self._mode if self._mode != "___" else None
         threading.Thread(target=lambda: self.ctrl.reboot_normal(mode), daemon=True).start()
 

@@ -1,7 +1,7 @@
 # 토스 프론트(PLF02WH · 892)에 LineageOS 23.2 올리기 — 따라 하기 가이드
 
 이 가이드는 **당신이 가진** 토스 프론트 1.5세대(PLF02WH, RK3399, 펌웨어 **892**)에
-직접 LineageOS 23.2를 설치하도록 단계별로 안내합니다.
+직접 **구글 플레이스토어가 포함된 LineageOS 23.2**를 설치하도록 단계별로 안내합니다.
 
 > 💡 **더 쉬운 길이 있습니다.** 명령어가 부담되면 [README](README.md)의 **설치 도우미 프로그램**을 쓰세요.
 > 버튼만 눌러 백업·설치·되돌리기를 할 수 있습니다. 이 가이드는 **프로그램 없이 손으로 하거나,
@@ -12,7 +12,7 @@
 - [ ] 기기가 **당신 소유**이고, 공장초기화해도 되는 기기인가요? (결제 영업에 쓰는 기기면 하지 마세요)
 - [ ] 펌웨어가 **892**인가요? (설정에서 버전 확인. 번호가 다르면 백업 해시·오프셋이 달라 그대로는 안 됩니다)
 - [ ] PC에서 `adb devices`에 기기가 `device`로 보이나요? (개발자 옵션 → USB 디버깅 ON)
-- [ ] **기기를 인터넷에 연결하지 않을** 준비가 됐나요? (작업 내내 Wi-Fi/랜선 금지)
+- [ ] **기기를 인터넷에 연결하지 않을** 준비가 됐나요? (설치가 끝날 때까지 Wi-Fi/랜선 금지)
 
 하나라도 아니오면 멈추고, 아래 "안전 원칙"을 다시 읽으세요.
 
@@ -20,7 +20,7 @@
 
 1. **당신의 순정 전체 백업을 먼저 만들고 해시로 검증**한 뒤에만 쓰기 단계로 갑니다. 백업이 유일한 복구 수단입니다.
 2. **절대 건드리지 않는 영역**: `idbloader`(LBA 64), `uboot`(16384), `trust`(24576). 이 가이드의 도구는 여기 쓰기를 코드로 막습니다. 당신도 이 영역엔 어떤 쓰기 명령도 내리지 마세요.
-3. **기기를 인터넷에 연결하지 마세요.** OTA가 롤백/재잠금을 일으켜 설치가 무효가 될 수 있습니다.
+3. **설치가 끝날 때까지 기기를 인터넷에 연결하지 마세요.** OTA가 롤백/재잠금을 일으켜 설치가 무효가 될 수 있습니다.
 4. **순정 펌웨어는 당신 기기에서만 나옵니다.** 남의 덤프를 쓰지 말고, 아래 2단계에서 직접 뽑으세요.
 
 > 든든한 점: 892 U-Boot에는 부팅 실패 시 스스로 로더(rockusb)로 떨어지는 길이 있습니다.
@@ -142,9 +142,10 @@ adb shell reboot loader      # 기기가 2207:330c (로더)로 전환
 
 ### 2-1. 순정 U-Boot 꺼내서 "쓰기 가능한 RAM 로더" 만들기
 순정 로더는 큰 영역(super)을 못 읽습니다. 그래서 **당신 기기의 순정 U-Boot**를 패치한 임시 로더를 만듭니다.
-`uboot` 파티션(LBA 16384, 4MiB)을 당신 백업에서 꺼내 `stock-uboot-892.img`로 저장한 뒤:
+`uboot` 파티션은 앞쪽 영역이라 순정 로더로도 읽힙니다. 로더 모드에서 RKDevTool의 **Export Image**로
+`Start=0x4000`, `Count=0x2000`(4MiB)을 읽어 `stock-uboot-892.img`로 저장한 뒤:
 ```powershell
-python reader-892\build_writer.py
+python reader-892\build_writer.py C:\plf\stock-uboot-892.img
 #  → reader-892-writer.uImage 생성 (읽기제한 해제 + 쓰기경로 보존, 명령어까지 자동 검증)
 ```
 > 이 스크립트의 패치 위치는 **892 U-Boot** 기준입니다. 당신 기기도 892면 그대로 맞습니다.
@@ -155,10 +156,12 @@ python reader-892\build_writer.py
 adb shell reboot bootloader                                   # 2207:0006 → 18d1:d00d (fastboot)
 python reader-892\enter_writer_rawboot.py reader-892\reader-892-writer.uImage
 #  → 로더가 RAM에서 실행되어 2207:330c 로 다시 뜸
-python reader-892\backup_full.py C:\plf\stock-dump1.img
-python reader-892\backup_full.py C:\plf\stock-dump2.img
+python reader-892\backup_full.py C:\plf\stock-dump1.img --require-stock
+python reader-892\backup_full.py C:\plf\stock-dump2.img --require-stock
 #  → 두 파일의 sha256이 같아야 백업 신뢰 가능(비트 단위 일치)
 ```
+> `--require-stock`은 이미 개조된 기기를 순정 백업으로 착각하고 저장하는 일을 막습니다.
+
 > **반드시 `enter_writer_rawboot.py`를 쓰세요.** `fastboot boot ...`(fastboot.exe)는 이미지를
 > 멋대로 재포장해 892가 못 알아봅니다.
 
@@ -170,26 +173,36 @@ python reader-892\backup_full.py C:\plf\stock-dump2.img
 
 **목표:** 당신 기기에 맞는 super/boot/vbmeta를 생성합니다.
 
-[tf-fw-tool](https://github.com/lovebycoma/tf-fw-tool)에 **당신 백업**과 **LineageOS 23.2 GSI**를 넣고 빌드합니다.
+[tf-fw-tool](https://github.com/lovebycoma/tf-fw-tool) 0.4.0에 이 저장소의 패치를 적용해 **당신 백업**과
+**LineageOS 23.2 구글 포함판(GAPPS)** 으로 이미지를 만듭니다. (아래는 PowerShell 기준, `C:\plf` 예시)
+
+1. [DOWNLOADS.md](tools/DOWNLOADS.md)의 GAPPS 파일을 받아 `C:\plf\tf-work\downloads\`에 **이름 그대로** 넣습니다.
+2. 전체 백업을 도구가 읽는 형식으로 바꿉니다.
 ```powershell
-set PLF_HOME=C:\plf\tf-work
-cargo run --release --example offline_build
-#  → output\lineageos-23.2-...\ 에 super.img / boot.img / vbmeta.img / gpt 생성 (아직 기기엔 안 씀)
+python reader-892\make_tool_backup.py C:\plf\stock-dump1.img C:\plf\tf-work\backup\stock892
 ```
+3. 도구를 받아 패치하고 이미지를 만듭니다. `C:\plf\repo`는 이 저장소를 받은 폴더로 바꾸세요.
+```powershell
+git clone https://github.com/lovebycoma/tf-fw-tool.git C:\plf\tf-fw-tool
+cd C:\plf\tf-fw-tool
+git -c core.autocrlf=false checkout 1fce2e7
+git apply --ignore-whitespace C:\plf\repo\tools\tf-fw-tool-gapps.patch
+$env:PLF_HOME = "C:\plf\tf-work"
+cargo run --release --example offline_build
+#  → C:\plf\tf-work\output\lineageos-23.2-...\ 생성 (아직 기기엔 안 씀)
+```
+설치 도우미 프로그램을 쓴다면 이 `lineageos-23.2-...` 폴더를 exe 옆에 복사하거나, 프로그램에서 폴더를 고르세요.
+도구는 같은 백업으로 만든 이전 이미지 폴더를 자동으로 지웁니다. 남기고 싶으면 먼저 다른 곳에 복사하세요.
+
 **왜 되나(요약):** vbmeta를 dm-verity 끈 채 당신 PC에서 만든 키로 서명하고, 설치 때 `security`를 비우면
-U-Boot가 "잠금 상태를 못 읽어 unlocked로 간주" → 당신 서명 이미지를 받아들입니다. 23.2가 커서 super를 3GiB로 늘리느라 GPT를 1회 바꿉니다(원본 GPT는 백업에 있음).
+U-Boot가 "잠금 상태를 못 읽어 unlocked로 간주" → 당신 서명 이미지를 받아들입니다. 구글 포함판이 커서 super를 3.75GiB로 늘리느라 GPT를 1회 바꿉니다(원본 GPT는 백업에 있음).
 
 ---
 
-## 4단계 (권장) · 실제 설치 전, 안전한 리허설
+## 4단계 · 건너뛰기
 
-**목표:** 당신 기기에서 "자가서명 + security=0"이 재부팅 후에도 유지되는지 미리 확인(순정 super/boot 그대로).
-```powershell
-set STAGE2A_CONFIRM=WRITE
-python reader-892\stage2a_vbmeta_security.py apply   # vbmeta←당신서명, security←0 (되읽기 검증)
-```
-전원 재투입(인터넷 X) → `adb shell getprop ro.boot.verifiedbootstate`가 `orange`, 2~3회 재부팅해도 유지되면 OK.
-끝나면 `... restore`로 순정 복원하고 다음 단계로 갑니다.
+예전 가이드에 있던 '안전한 리허설'은 처음 원리를 확인할 때 쓴 단계라 이제 필요 없습니다. 바로 5단계로 가세요.
+(당시 스크립트 `stage2a_vbmeta_security.py`는 기록용으로만 남겨 두었습니다.)
 
 ---
 
@@ -198,16 +211,20 @@ python reader-892\stage2a_vbmeta_security.py apply   # vbmeta←당신서명, se
 **할 일:**
 ```powershell
 # 다시 writer 로더로: (평소부팅 →) adb shell reboot bootloader → enter_writer_rawboot.py
-python reader-892\stage2b_flash.py --check    # 먼저 드라이런: 연결·용량·이미지 해시만 확인(안 씀)
+$img = "C:\plf\tf-work\output\lineageos-23.2-..."      # 3단계에서 만든 폴더 이름으로 바꾸세요
+python reader-892\flash_lineage.py --image-dir $img --check    # 먼저 점검만 (안 씀)
 ```
-`--check`가 전부 통과하면, 실제로 씁니다:
+점검이 전부 통과하면, 실제로 씁니다. **기기 안의 앱·사진·설정은 모두 지워집니다.**
 ```powershell
-set PYTHONUTF8=1
-set STAGE2B_CONFIRM=FLASH
-python reader-892\stage2b_flash.py
+$env:PLF_CONFIRM = "FLASH"
+python reader-892\flash_lineage.py --image-dir $img
+Remove-Item Env:PLF_CONFIRM
 ```
-이 도구는 쓰는 족족 되읽어 SHA256을 대조하고, 보호영역 쓰기는 거부합니다. `super`(3GiB)는 5~10분 걸립니다.
-`[STAGE2B 완료] ...` 메시지가 나오면 성공입니다.
+이 도구는 쓰는 족족 되읽어 대조하고, 보호영역 쓰기는 거부합니다. `super`(3.75GiB)는 7분 안팎 걸립니다.
+`[기록 완료] ...` 메시지가 나오면 성공입니다. 중간에 끊겼다면 전원을 뽑지 말고 같은 명령을 다시 실행하세요.
+
+구글 없는 이전 판(v1.0)을 이미 설치한 기기도 같은 방법으로 바꿀 수 있습니다. 리니지OS에서 USB 디버깅을 켜고,
+처음에 만들어 둔 순정 백업으로 3단계부터 진행하세요. (개조한 뒤에는 순정 백업을 새로 만들 수 없습니다)
 
 ---
 
@@ -221,7 +238,10 @@ python reader-892\device_reset.py     # 또는 그냥 전원을 뽑았다 꽂기
 화면이 로고에서 멈춘 것처럼 보여도 **절대 중간에 전원을 끊지 마세요.** 끊으면 매번 처음부터라 영영 안 올라옵니다.
 
 - 로고에서 오래 멈췄다면: **전원을 완전히 끄고 5초 뒤 다시 켠 뒤, 이번엔 끊지 말고** 끝까지 기다리세요.
-- 부팅이 끝나 설정 화면이 나오면 **Wi-Fi는 "건너뛰기"**, 홈 화면까지 진행합니다.
+- fastboot 화면에서 멈추면 `fastboot reboot`를 한 번 실행하세요. (프로그램은 '계속 켜기' 버튼을 보여 줍니다)
+- 설정 화면이 나오면 인터넷을 연결하고 홈 화면까지 진행한 뒤, **플레이스토어**를 열어 로그인합니다.
+- **시스템 업데이트는 설치하지 마세요.** 플레이스토어의 앱 업데이트는 괜찮습니다.
+- "Play 프로텍트 인증을 받지 않은 기기"라고 나오면 <https://www.google.com/android/uncertified> 에서 기기를 등록하세요.
 
 **설치 확인(선택):** 설정 → 휴대전화 정보 → 빌드번호 7번 탭 → 개발자 옵션 → USB 디버깅 ON → PC에서
 `adb shell getprop ro.lineage.version` 이 `23.2-...-GSI`, `adb shell getprop sys.boot_completed` 가 `1`이면 완료입니다.
@@ -242,8 +262,14 @@ python reader-892\device_reset.py     # 또는 그냥 전원을 뽑았다 꽂기
 ## 복구
 
 - 보호영역을 안 건드렸다면 로더 진입 경로는 늘 살아 있습니다.
-- `stage1_security_loader.py restore` / `stage2a_vbmeta_security.py restore`로 범위별 순정 복원,
-  전체가 필요하면 2단계 백업 덤프로 덮어씁니다(되읽기 검증).
+- writer 로더 상태에서 2단계 백업으로 순정을 되돌립니다. 먼저 `--check`로 점검하세요. 기기 데이터는 지워집니다.
+```powershell
+python reader-892\flash_lineage.py --restore C:\plf\stock-dump1.img --check
+$env:PLF_CONFIRM = "RESTORE"
+python reader-892\flash_lineage.py --restore C:\plf\stock-dump1.img
+Remove-Item Env:PLF_CONFIRM
+```
+- 이 순정 복구는 가상 기기 검사만 통과했고 **실제 기기에서는 아직 시험하지 않았습니다.**
 
 ---
 

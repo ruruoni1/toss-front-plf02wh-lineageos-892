@@ -1,0 +1,53 @@
+diff --git a/examples/offline_build.rs b/examples/offline_build.rs
+new file mode 100644
+index 0000000..00acf16
+--- /dev/null
++++ b/examples/offline_build.rs
+@@ -0,0 +1,26 @@
++//! 기기 없이(무쓰기) 로컬 백업 + 캐시된 GSI로 vanilla super/boot/vbmeta를 생성한다.
++//! PLF_HOME=<작업루트> cargo run --release --example offline_build
++use tf_lineageos::build::{self, Variant};
++
++fn main() -> anyhow::Result<()> {
++    let bk = tf_lineageos::device::Backup::all()
++        .into_iter()
++        .rev()
++        .find(|b| b.complete())
++        .expect("no complete backup in PLF_HOME/backup");
++    eprintln!("backup   : {} (stock={}, userdata_included={})", bk.name, bk.stock(), bk.userdata_included());
++
++    let dl = &tf_lineageos::paths::get().downloads;
++    let gsi = dl.join(build::GSI.name);
++    eprintln!("gsi      : {} (exists={})", gsi.display(), gsi.is_file());
++    eprintln!("version  : {}  desc: {}", build::GSI_VERSION, build::GSI_DESC);
++
++    let b = tf_lineageos::ui::headless(|ctx| build::build(ctx, &bk, Variant::Vanilla, &gsi, None))?;
++
++    eprintln!("\n=== BUILD OK: {} ===", b.name());
++    eprintln!("dir      : {}", b.dir.display());
++    for k in ["lineage", "gpt_changed", "super_sectors", "super_start", "userdata_start", "userdata_sectors", "desc"] {
++        eprintln!("  {k} = {}", b.get(k).unwrap_or("<none>"));
++    }
++    Ok(())
++}
+diff --git a/src/build/mod.rs b/src/build/mod.rs
+index 91149e1..a02294a 100644
+--- a/src/build/mod.rs
++++ b/src/build/mod.rs
+@@ -35,12 +35,12 @@ use std::path::{Path, PathBuf};
+ /// No su, 2.55 GiB unpacked, boots on the device (2026-12). SHA-256 of the file downloaded 2026-12-09.
+ /// Android 17 (LineageOS 24) GSIs only map from 31.0, so they can't run on this device.
+ pub const GSI: Pinned = Pinned {
+-    name: "LineageOS-23.2-20260524-VANILLA-EXT4-GSI.7z",
+-    url: "https://sourceforge.net/projects/misterztr-gsi/files/LineageOS/Android%2016/LineageOS-23.2-20260524-VANILLA-EXT4-GSI.7z/download",
+-    sha256: "4eba20225472917923c4ba6f2367ba99babcd4c847b03ddd97c315745c54c2da",
++    name: "LineageOS-23.2-20260524-GAPPS-EXT4-GSI.7z",
++    url: "https://sourceforge.net/projects/misterztr-gsi/files/LineageOS/Android%2016/LineageOS-23.2-20260524-GAPPS-EXT4-GSI.7z/download",
++    sha256: "22b3c069445cc3d54819361a1636f7b27ff455dc547f300b868cecddb1b2e22d",
+ };
+ pub const GSI_VERSION: &str = "23.2";
+-pub const GSI_DESC: &str = "LineageOS 23.2 (Android 16) arm64_bvN4, ext4 (MisterZtr 2026-05-24)";
++pub const GSI_DESC: &str = "LineageOS 23.2 (Android 16) arm64_bgN4 GAPPS, ext4 (MisterZtr 2026-05-24)";
+ 
+ /// Build variant.
+ #[derive(Clone, Copy, PartialEq, Eq, Debug)]

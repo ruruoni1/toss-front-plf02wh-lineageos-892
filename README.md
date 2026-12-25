@@ -1,7 +1,7 @@
 # 토스 프론트 1.5세대(PLF02WH · 펌웨어 892) → LineageOS 23.2 설치 기록
 
 > 단종(EOL) 대비로 **본인 소유** 토스 프론트 결제단말(Rockchip RK3399, 펌웨어 892)을
-> 순정 전체 백업한 뒤 **LineageOS 23.2 (Android 16) GSI** 를 올려 부팅에 성공한
+> 순정 전체 백업한 뒤 **구글 플레이스토어가 포함된 LineageOS 23.2 (Android 16) GSI** 를 올려 부팅에 성공한
 > 전 과정 기록과 도구 모음입니다.
 
 ## 🖥️ 설치 도우미 프로그램 (가장 쉬운 방법)
@@ -13,7 +13,8 @@
 - 기기 USB 모드를 **실시간 감지**해, 지금 눌러야 할 버튼만 켜 줍니다(실수 방지).
 - **① 작업 모드 → ② 순정 백업(해시 검증) → ③ 설치(점검 후) → 첫 부팅** 순서를 자동 안내.
 - 사람이 하는 건 **전원 뽑았다 꽂기**뿐 — "지금 뽑으세요/꽂으세요"까지 안내하고 재연결을 자동 감지합니다.
-- **취소 / ↩ 정상으로 되돌리기 / 🆘 비상 복구** 버튼으로 실수도 되돌릴 수 있습니다.
+- **취소 / ↩ 정상으로 되돌리기** 버튼으로 작업 모드에서 빠져나오고, **🆘 비상 복구** 로 순정 백업을 되돌려 씁니다.
+- **v1.1부터 구글 포함판을 설치합니다.** v1.0용으로 만든 이미지(구글 없는 판)는 설치되지 않으니 새로 만들어야 합니다.
 
 실행 방법은 두 가지입니다.
 
@@ -27,8 +28,9 @@
 | 항목 | 값 |
 |---|---|
 | 기기 | 토스 프론트 1.5세대 · PLF02WH · RK3399 · 펌웨어 892 (Android 11 기반) |
-| 설치 OS | **LineageOS 23.2** (`23.2-...-VANILLA-EXT4-GSI`) · Android 16 (SDK 36) |
+| 설치 OS | **LineageOS 23.2** (`LineageOS-23.2-20260524-GAPPS-EXT4-GSI`) · Android 16 (SDK 36) |
 | 부팅 | 첫 설정 통과 → **홈 화면 진입 성공**, 무정지 가동 확인 |
+| 구글 | 플레이스토어 로그인, 유튜브 설치·로그인·영상 재생 확인 |
 | 마운트 | system(/)·vendor·odm(super 동적 파티션), /data 정상 |
 | 보안 | SELinux Enforcing |
 | 보호영역 | idbloader·uboot·trust **전 과정 미접촉** |
@@ -63,7 +65,8 @@
   로더·드라이버·eMMC 덤프·`*.img` 등은 모두 제외했습니다. 각자 **본인 기기에서** 백업해야 합니다.
 - 보호영역(idbloader·uboot·trust)은 전 과정에서 쓰지 않았습니다.
 - 결제 서비스에 쓰는 기기를 그대로 개조하는 용도가 아닙니다. 따라 하다 생기는 손상·손실의 책임은 본인에게 있습니다.
-- **단말기를 인터넷에 연결하면** OTA로 롤백/재잠금이 일어날 수 있으니, 개조 전·중에는 네트워크를 연결하지 않는 것을 권장합니다.
+- **단말기를 인터넷에 연결하면** OTA로 롤백/재잠금이 일어날 수 있으니, 개조 전·중에는 네트워크를 연결하지 마세요. 설치를 마치고 LineageOS가 켜진 뒤에는 연결해도 됩니다. 단, 시스템 업데이트는 설치하지 마세요.
+- 구글 인증을 받은 기기가 아니어서 은행·결제 앱과 일부 영상 앱은 실행되지 않을 수 있습니다.
 
 ## 먼저 나온 공개 작업들 (감사)
 
@@ -86,12 +89,17 @@ reader-892/                       도구 모음 (파이썬)
   installer_engine.py             도우미 엔진 (모드 감지·작업 실행)
   whatmode.py                     현재 USB 모드 확인
   build_writer.py                 쓰기가능 RAM 로더 빌드
-  stage2b_flash.py                LineageOS 전 파티션 플래시 + 되읽기 검증
+  flash_lineage.py                ★ 구글 포함판 설치 · 순정 복구 + 되읽기 검증
+  plf_common.py                   USB 전송·파티션 표·쓰기 보호 공통 코드
+  make_tool_backup.py             전체 백업 → tf-fw-tool 백업 폴더 변환
+  test_flash.py · test_engine.py  기기 없이 돌리는 자동 검사
+  stage2b_flash.py                (기록용) 처음 성공한 구글 없는 판 설치 스크립트
   backup_full.py                  순정 eMMC 전체 백업
   enter_writer_rawboot.py         fastboot → writer 로더 적재
   device_reset.py                 로더/기기 재부팅
   stage2a_vbmeta_security.py      자가서명 vbmeta + security=0 지속성 테스트
   build_exe.bat / 설치도우미-실행.bat   exe 빌드 / 실행기
+tools/tf-fw-tool-gapps.patch      tf-fw-tool이 구글 포함판을 쓰게 하는 패치
 docs/app-screenshot.png           설치 도우미 화면
 evidence-2026-12-21/              RKDevTool 등 과정 스크린샷
 ```

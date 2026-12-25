@@ -6,12 +6,14 @@
       idbloader/uboot/trust 영역은 플래셔가 절대 쓰지 않는다. 이 U-Boot 자체는 기기 순정 U-Boot 그대로.
 USB 라벨 'PLF02 RAM write' 로 reader(backup)·순정 Loader 와 구분한다.
 """
-import struct, zlib, hashlib
+import os, struct, sys, zlib, hashlib
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN
 
-bk = "D:/Toss/PLF02WH-892-local-backup"
-out = "D:/Toss/tossGPT/reader-892"
-u = open(bk + '/stock-uboot-892.img', 'rb').read()
+# 사용법: python build_writer.py <stock-uboot-892.img>   (결과는 이 스크립트 옆에 생긴다)
+if len(sys.argv) != 2:
+    sys.exit("사용법: python build_writer.py <stock-uboot-892.img>")
+out = os.path.dirname(os.path.abspath(__file__))
+u = open(sys.argv[1], 'rb').read()
 size = struct.unpack_from('<I', u, 20)[0]
 orig = u[2048:2048 + size]
 md = Cs(CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN)
@@ -49,7 +51,15 @@ assert payload[0xB7180:0xB7180 + 19] == label
 print("  [OK] USB 라벨 =", label.decode().strip())
 
 # ---- 조립 (build_v3 와 동일) ----
-stub = open(out + '/_stub.bin', 'rb').read(); assert len(stub) == 144
+# U-Boot 본문을 제자리로 복사하고 캐시를 비운 뒤 점프하는 144바이트 코드
+stub = bytes.fromhex(
+    '8004001001b089d20102a0f2a90100100ac0a0d2eb030aaa0c0a80d22d4540b8'
+    '6d4500b88c1100f1a1ffff549f3f03d51f7508d59f3f03d5df3f03d540011fd6'
+    '0204a0d2e30302aa0414c1a8441481a8214000f1a1ffff549f3f03d51f7508d5'
+    '9f3f03d5df3f03d5086080d248e6bff2296098524948aa72090100b99f3f03d5'
+    'e0031faae1031faae2031faa60001fd6'
+)
+assert len(stub) == 144
 hdr = struct.pack('<I', 0x14000000 | (0x40 // 4)) + struct.pack('<I', 0xd503201f)
 img_end = (0x1000 + size + 0xFFF) & ~0xFFF
 hdr += struct.pack('<Q', 0x80000) + struct.pack('<Q', img_end) + struct.pack('<Q', 0xa) + struct.pack('<Q', 0) * 3

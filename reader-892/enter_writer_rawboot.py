@@ -2,10 +2,10 @@
 # fastboot.exe 의 'boot'는 Android boot 헤더로 재포장해 892 bootm이 Legacy uImage로 인식 못 함 → 일반부팅.
 # 이 스크립트는 Legacy uImage(0x27051956) 그대로 보내 패치 U-Boot(rockusb 330C)로 진입.
 # 이후 330C를 붙잡아 GPT/super 를 읽어 전체 읽기 가능(=writer 로더 작동) 확인. 읽기전용.
-import sys, time, struct
+import os, sys, time, struct
 import usb.core, usb.util, libusb_package
 be = libusb_package.get_libusb1_backend()
-IMG = sys.argv[1] if len(sys.argv)>1 else r"D:\Toss\tossGPT\reader-892\reader-892-writer.uImage"
+IMG = sys.argv[1] if len(sys.argv)>1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "reader-892-writer.uImage")
 data = open(IMG,"rb").read()
 assert data[:4]==b'\x56\x19\x05\x27' or struct.unpack(">I",data[:4])[0]==0x27051956, "uImage 매직 아님"
 print("IMG %s  %d B  magic=%08x" % (IMG, len(data), struct.unpack(">I",data[:4])[0]))
