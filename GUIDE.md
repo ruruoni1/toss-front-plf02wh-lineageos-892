@@ -269,14 +269,14 @@ python reader-892\device_reset.py     # 또는 그냥 전원을 뽑았다 꽂기
 
 ```powershell
 # writer 로더로: 설정에서 USB 디버깅을 켜고 adb shell reboot bootloader → enter_writer_rawboot.py
-python reader-892\flash_features.py --image-dir $img --features led,volume,quiet,fast --check   # 점검만 (안 씀)
+python reader-892\flash_features.py --image-dir $img --features led,volume,quiet,fast,nolock --check   # 점검만 (안 씀)
 $env:PLF_CONFIRM = "FEATURES"
-python reader-892\flash_features.py --image-dir $img --features led,volume,quiet,fast
+python reader-892\flash_features.py --image-dir $img --features led,volume,quiet,fast,nolock
 Remove-Item Env:PLF_CONFIRM
 python reader-892\device_reset.py
 ```
 
-- `led` 옆면 불빛 · `volume` 소리 크기 · `quiet` 지직거림 줄이기 · `fast` 화면 전환 빠르게
+- `led` 옆면 불빛 · `volume` 소리 크기 · `quiet` 지직거림 줄이기 · `fast` 화면 전환 빠르게 · `nolock` 잠금 화면 없이 바로 시작
 - **켜 둘 것만** 적습니다. 적지 않은 기능은 빠지고, `--features ""`는 모두 뺍니다.
 - `$img`는 설치할 때 쓴 이미지 폴더입니다. 다른 판이 설치된 기기는 기록하지 않고 멈춥니다.
 

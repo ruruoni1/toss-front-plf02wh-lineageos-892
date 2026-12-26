@@ -9,7 +9,8 @@ from pathlib import Path
 from plf_common import SECTOR, RockUsbDevice, check_stop, guard
 from flash_lineage import precheck_device, _parse_manifest
 
-FEATURES = ("led", "volume", "quiet", "fast")
+FEATURES = ("led", "volume", "quiet", "fast", "nolock")
+DEFAULTS = ("quiet", "fast", "nolock")      # 앱이 아니라 도우미가 처음 한 번 바꾸는 설정
 SUPER, SYSTEM, BS = 1986560, 2048 * SECTOR, 4096       # super 시작 섹터, super 안 system 위치, ext4 칸 크기
 # 구글 포함판(GSI_SHA256)에서 확인한 위치: 경로, 아이노드, 시작 칸, 칸 수, 원래 크기
 RC = ("/system/etc/init/phh-remotectl.rc", 321)
@@ -66,7 +67,7 @@ def payload(chosen, folder=HERE / "features"):
     """고른 기능에 맞는 파일 세 개. 앱이 필요 없으면 apk 는 None(원래 앱)."""
     sh = (folder / "helper.sh").read_bytes(); rc = (folder / "helper.rc").read_bytes()
     if sh.count(b"@OPTS@") != 1 or b"\r" in sh + rc: raise ValueError("도우미 파일이 잘못되었습니다")
-    sh = sh.replace(b"@OPTS@", " ".join(f for f in chosen if f in ("quiet", "fast")).encode())
+    sh = sh.replace(b"@OPTS@", " ".join(f for f in chosen if f in DEFAULTS).encode())
     ui = [f for f in chosen if f in ("led", "volume")]
     apk = (folder / f"tools-{'both' if len(ui) == 2 else ui[0]}.apk").read_bytes() if ui else None
     return rc, sh, apk
@@ -142,13 +143,13 @@ def current(target, now):
         if b"kr.goverse.fronttools" not in text: return None
         found |= {f for f, name in (("led", b"LedActivity"), ("volume", b"VolumeActivity")) if name in text}
     m = re.search(rb'^OPTS="([a-z ]*)"$', content(SH[0]), re.M)
-    if m: found |= set(m.group(1).decode().split()) & {"quiet", "fast"}
+    if m: found |= set(m.group(1).decode().split()) & set(DEFAULTS)
     return tuple(f for f in FEATURES if f in found)
 
 
 def describe(target, now):
     if all(now[b] == target.read(b * BS, BS) for b in target.data): return "기본 OS"
-    for bits in range(16):
+    for bits in range(1 << len(FEATURES)):
         chosen = tuple(f for i, f in enumerate(FEATURES) if bits >> i & 1)
         want = target.blocks(chosen)
         if all(now[b] == want[b] for b in want): return "기능: " + (", ".join(chosen) or "없음")
@@ -172,7 +173,7 @@ def write(device, target, want, now):
 def main(argv=None):
     p = argparse.ArgumentParser(description="리니지OS 선택 기능 넣기·빼기")
     p.add_argument("--image-dir", type=Path, required=True); g = p.add_mutually_exclusive_group(required=True)
-    g.add_argument("--features", help="쉼표로 구분: led,volume,quiet,fast (빈 값이면 모두 빼기)"); g.add_argument("--original", action="store_true")
+    g.add_argument("--features", help="쉼표로 구분: led,volume,quiet,fast,nolock (빈 값이면 모두 빼기)"); g.add_argument("--original", action="store_true")
     p.add_argument("--check", action="store_true", help="읽기 전용 점검"); p.add_argument("--verify-only", action="store_true", help="USB 없이 파일만 점검")
     try:
         a = p.parse_args(argv); chosen = () if a.original else parse(a.features)

@@ -44,6 +44,7 @@ class Names(unittest.TestCase):
     def test_helper(self):
         for c in ((), ALL, ("quiet",)):
             rc, sh, apk = F.payload(c); self.assertNotIn(b"@", sh.split(b"\n")[2]); self.assertLessEqual(len(sh), 4096); self.assertEqual(apk is None, "led" not in c)
+        self.assertIn(b'OPTS="quiet fast nolock"', F.payload(ALL)[1])
 
 @unittest.skipUnless(IMG.is_file(), "설치 이미지가 없어 건너뜀")
 class Image(unittest.TestCase):
@@ -54,7 +55,7 @@ class Image(unittest.TestCase):
     def go(self, dev, chosen, original=False): now = F.inspect(dev, self.t); return F.write(dev, self.t, self.t.blocks(chosen, original), now)
     def test_every_choice_from_every_choice(self):
         dev = Fake(); self.assertEqual(F.describe(self.t, F.inspect(dev, self.t)), "기본 OS")
-        combos = [tuple(f for i, f in enumerate(ALL) if b >> i & 1) for b in range(16)]
+        combos = [tuple(f for i, f in enumerate(ALL) if b >> i & 1) for b in range(1 << len(ALL))]
         for c in combos + combos[::-3]:
             self.go(dev, c); self.assertEqual(F.current(self.t, F.inspect(dev, self.t)), c); self.assertEqual(F.describe(self.t, F.inspect(dev, self.t)), "기능: " + (", ".join(c) or "없음")); self.assertEqual(self.go(dev, c), 0)
         self.go(dev, (), True); self.assertEqual(F.describe(self.t, F.inspect(dev, self.t)), "기본 OS")
@@ -74,7 +75,7 @@ class Image(unittest.TestCase):
         dev = Fake(); b = self.t.files[F.SH[0]][1]; dev.over[F.lba(b)] = b"#!old".ljust(4096, b"\0")
         self.assertEqual(F.describe(self.t, F.inspect(dev, self.t)), "다른 판의 기능"); self.go(dev, ALL)
         # 예전 판을 넣은 단말기도 무엇이 들어 있는지 알아보고, 하나만 뺄 수 있다
-        dev.over[F.lba(b)] = dev.read_lba(F.lba(b), 8).replace(b"v3", b"v2")
+        dev.over[F.lba(b)] = dev.read_lba(F.lba(b), 8).replace(b"v4", b"v3")
         self.assertEqual(F.describe(self.t, F.inspect(dev, self.t)), "다른 판의 기능"); self.assertEqual(F.current(self.t, F.inspect(dev, self.t)), ALL)
         self.go(dev, ("led", "quiet", "fast")); self.assertEqual(F.current(self.t, F.inspect(dev, self.t)), ("led", "quiet", "fast"))
         a = self.t.files[F.APK[0]][1]; dev.over[F.lba(a)] = b"?" * 4096; dev.over[F.lba(a + 5)] = b"?" * 4096

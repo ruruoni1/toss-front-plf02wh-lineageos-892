@@ -68,6 +68,10 @@ defaults() {
     s=; want "$OPTS" fast && ! want "$old" fast && s=0.5
     want "$old" fast && ! want "$OPTS" fast && s=1
     [ -n "$s" ] && for k in window_animation_scale transition_animation_scale animator_duration_scale; do settings put global $k $s; done
+    # Only the swipe screen is skipped. A PIN or pattern set by the user still works.
+    s=; want "$OPTS" nolock && ! want "$old" nolock && s=true
+    want "$old" nolock && ! want "$OPTS" nolock && s=false
+    [ -n "$s" ] && locksettings set-disabled $s && [ $s = true ] && wm dismiss-keyguard
     settings put global plf_defaults "${OPTS:-none}" && say "defaults ${OPTS:-none}"
 }
 watch() {
@@ -79,7 +83,7 @@ watch() {
         sleep 5
     done
 }
-say "start $(id -u) v3"
+say "start $(id -u) v4"
 defaults
 watch "$ADB" &
 watch "$APP" &

@@ -7,7 +7,7 @@ UI는 log 콜백만 넘기면 된다.
 """
 import ctypes, html, os, re, sys, tempfile, threading, time, subprocess, glob, shutil, hashlib
 
-VERSION = "v1.3"
+VERSION = "v1.4"
 # 이 프로그램이 설치하는 판: LineageOS 23.2 구글 포함판(플레이스토어). 이미지 manifest 의 gsi_sha256 과 대조한다.
 GSI_SHA256 = "22b3c069445cc3d54819361a1636f7b27ff455dc547f300b868cecddb1b2e22d"
 BUILD_SPACE = 13 * 10**9         # 설치 이미지를 만드는 동안 쓰는 공간(실측 + 여유)
@@ -87,7 +87,8 @@ def find_images():
 FEATURES = [("led", "옆면 불빛 조절", "설정과 빠른 설정에서 색, 밝기, 깜빡임을 바꿉니다"),
             ("volume", "소리 크기 조절", "볼륨 버튼이 없는 단말기에서 소리를 쉽게 조절합니다"),
             ("quiet", "터치할 때 지직거림 줄이기", "터치음을 꺼서 스피커 잡음을 막습니다"),
-            ("fast", "화면 전환 빠르게", "화면이 바뀌는 움직임을 짧게 해서 답답함을 줄입니다")]
+            ("fast", "화면 전환 빠르게", "화면이 바뀌는 움직임을 짧게 해서 답답함을 줄입니다"),
+            ("nolock", "잠금 화면 없이 바로 시작", "켜지면 밀어서 열 필요 없이 홈 화면이 바로 나옵니다")]
 def feature_names(chosen):
     return ", ".join(n for k, n, _ in FEATURES if k in chosen) or "없음"
 
