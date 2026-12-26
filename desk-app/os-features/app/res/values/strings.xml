@@ -1,0 +1,7 @@
+<resources>
+    <string name="app">단말기 도구</string>
+    <string name="led">옆면 불빛</string>
+    <string name="led_sum">색, 밝기, 깜빡임</string>
+    <string name="vol">소리 크기</string>
+    <string name="vol_sum">미디어, 알림, 알람을 한 화면에서</string>
+</resources>

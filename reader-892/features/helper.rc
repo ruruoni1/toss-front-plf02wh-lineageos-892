@@ -1,0 +1,7 @@
+# PLF02WH side light helper (replaces the unused phh remote-adb service)
+on property:sys.boot_completed=1
+    start deskled
+
+service deskled /system/bin/phh-remotectl.sh
+    seclabel u:r:phhsu_daemon:s0
+    disabled

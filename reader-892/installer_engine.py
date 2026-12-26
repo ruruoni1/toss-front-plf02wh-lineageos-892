@@ -5,27 +5,32 @@
 - reader-892 의 검증된 스크립트 호출(백업/설치/리셋/복구)
 UI는 log 콜백만 넘기면 된다.
 """
-import os, sys, tempfile, threading, subprocess, glob, shutil, hashlib
+import ctypes, html, os, re, sys, tempfile, threading, time, subprocess, glob, shutil, hashlib
 
-VERSION = "v1.1"
+VERSION = "v1.3"
 # 이 프로그램이 설치하는 판: LineageOS 23.2 구글 포함판(플레이스토어). 이미지 manifest 의 gsi_sha256 과 대조한다.
 GSI_SHA256 = "22b3c069445cc3d54819361a1636f7b27ff455dc547f300b868cecddb1b2e22d"
+BUILD_SPACE = 13 * 10**9         # 설치 이미지를 만드는 동안 쓰는 공간(실측 + 여유)
 DUMP_SIZE = 30539776 * 512      # 순정 eMMC 전체 크기
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from whatmode import detect, KNOWN  # noqa
+import fetch, updater, usb_driver  # noqa
 
 # ---- 실행 환경(소스 vs .exe) ----------------------------------------------
 FROZEN = getattr(sys, "frozen", False)
 if FROZEN:
     SCRIPT_DIR = os.path.join(sys._MEIPASS, "scripts")   # 번들된 헬퍼 .py 들
     BASE = os.path.dirname(sys.executable)               # 쓰기 가능한 폴더(= exe 옆)
+    BUILDER = os.path.join(sys._MEIPASS, "tools", "offline_build.exe")
     WRITER_DEFAULT = os.path.join(BASE, "reader-892-writer.uImage")
 else:
     SCRIPT_DIR = HERE
-    BASE = os.path.abspath(os.path.join(HERE, ".."))
-    WRITER_DEFAULT = os.path.join(HERE, "reader-892-writer.uImage")
+    BASE = os.environ.get("PLF_BASE") or os.path.abspath(os.path.join(HERE, ".."))
+    BUILDER = os.path.join(HERE, "..", "tools", "offline_build.exe")
+    WRITER_DEFAULT = os.path.join(BASE if os.environ.get("PLF_BASE") else HERE, "reader-892-writer.uImage")
+WORK = os.path.join(BASE, "work")                        # 내려받은 파일과 만든 설치 이미지
 
 # ---- 설정 자동탐색 --------------------------------------------------------
 def find_adb():
@@ -67,7 +72,7 @@ def image_status(d):
 
 def find_images():
     """(가장 최근 구글 포함판 폴더 또는 "", 이전 판을 봤는지)"""
-    roots = [BASE, os.path.join(BASE, "output"), os.path.join(BASE, "..", "tf-work", "output")]
+    roots = [BASE, os.path.join(WORK, "output"), os.path.join(BASE, "output"), os.path.join(BASE, "..", "tf-work", "output")]
     if os.environ.get("PLF_HOME"):
         roots.append(os.path.join(os.environ["PLF_HOME"], "output"))
     good, old = [], False
@@ -78,7 +83,15 @@ def find_images():
             old = old or st == "old"
     return (max(good, key=os.path.basename) if good else ""), old
 
-STEPS = [("connect", "연결 확인"), ("backup", "순정 백업"),
+# 함께 넣을 수 있는 기능 (flash_features.py 의 이름과 같다)
+FEATURES = [("led", "옆면 불빛 조절", "설정과 빠른 설정에서 색, 밝기, 깜빡임을 바꿉니다"),
+            ("volume", "소리 크기 조절", "볼륨 버튼이 없는 단말기에서 소리를 쉽게 조절합니다"),
+            ("quiet", "터치할 때 지직거림 줄이기", "터치음을 꺼서 스피커 잡음을 막습니다"),
+            ("fast", "화면 전환 빠르게", "화면이 바뀌는 움직임을 짧게 해서 답답함을 줄입니다")]
+def feature_names(chosen):
+    return ", ".join(n for k, n, _ in FEATURES if k in chosen) or "없음"
+
+STEPS = [("prepare", "준비물 받기"), ("connect", "단말기 연결"), ("backup", "순정 백업"), ("features", "기능 선택"),
          ("install", "설치"), ("firstboot", "첫 부팅")]
 
 ANDROID = (0x2207, 0x0006)
@@ -86,7 +99,7 @@ FASTBOOT = (0x18d1, 0xd00d)
 LOADER = (0x2207, 0x330c)
 BOOTED = (0x2207, 0x0007)
 
-def adb(*a):  return [CFG["adb"]] + list(a)
+def adb(*a):  return [CFG["adb"], "-d"] + list(a)      # USB 로 연결된 것만(무선으로 붙은 기기는 건드리지 않는다)
 def fb(*a):   return [CFG["fastboot"]] + list(a)
 def py(s, *a):
     script = os.path.join(SCRIPT_DIR, s)
@@ -141,6 +154,41 @@ def prereq_check():
         res.append((False, "설치 이미지 없음 → GUIDE.md 3단계로 만든 폴더를 exe 옆에 두거나 설치 단계에서 고르세요"))
     return res
 
+def have_tools():
+    return os.path.exists(CFG["adb"]) or bool(shutil.which("adb"))
+
+def image_ready():
+    """쓸 설치 이미지가 있으면 True. 새로 만들어졌으면 찾아서 기억한다."""
+    if not CFG["install_out"]: CFG["install_out"] = find_images()[0]
+    return bool(CFG["install_out"])
+
+def dumps():
+    return [os.path.join(CFG["backup_dir"], "stock-dump%d.img" % i) for i in (1, 2)]
+
+def space_needed():
+    """앞으로 더 필요한 PC 공간(바이트)."""
+    n = sum(DUMP_SIZE for d in dumps() if not os.path.exists(d)) + 10**9
+    if not CFG["install_out"]: n += fetch.ITEMS["gsi"]["size"] + BUILD_SPACE
+    return n
+
+def out(cmd, timeout=8):
+    """짧은 명령의 출력(실패하면 빈 글)."""
+    try:
+        return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
+    except (OSError, subprocess.SubprocessError): return ""
+
+def writer_running():
+    """330C 가 우리 임시 프로그램이면 True, 순정 로더면 False. 읽기만 한다."""
+    try:
+        import usb.core, usb.util, libusb_package
+        from plf_common import read_product
+        d = usb.core.find(idVendor=0x2207, idProduct=0x330c, backend=libusb_package.get_libusb1_backend())
+        if d is None: return False
+        try: return "PLF02 RAM write" in read_product(d, usb.util, tries=4)
+        finally: usb.util.dispose_resources(d)
+    except Exception: return False
+
 def mode_key():
     try:
         key, info = detect()
@@ -149,18 +197,125 @@ def mode_key():
         return None, None
 
 # ---- 모드 → 단계/버튼 상태 ------------------------------------------------
+USB_STEPS = ["단말기 <b>설정 → 기기 정보</b>에서 <b>빌드 번호</b>를 빠르게 7번 누릅니다", "<b>설정 → 시스템 → 개발자 옵션</b>에서 <b>USB 디버깅</b>을 켭니다",
+             "USB로 PC와 연결하고, 단말기에 뜨는 창에서 <b>허용</b>을 누릅니다"]
+TWO = ("백업·설치 상태", "임시 프로그램을 올리는 상태")
+PREP = {   # 단계: (제목, 설명, 끝난 카드 수, 할 일)
+    "allow": ("단말기 화면에서 '허용'을 눌러 주세요", "단말기에 'USB 디버깅을 허용하시겠습니까?'라는 창이 떠 있는지 보세요.", 0, None),
+    "first": ("단말기를 작업 상태로 바꾸는 중입니다", "단말기 화면이 꺼졌다 켜질 수 있습니다. USB를 빼지 마세요.", 0, None),
+    "driver": ("윈도우 창에서 '예'를 눌러 주세요", "단말기를 읽을 드라이버를 준비합니다. 창이 안 보이면 작업 표시줄에서 깜빡이는 방패를 누르세요.", 0, None),
+    "power": ("지금 단말기 전원을 뽑았다 꽂아 주세요", "고장이 아닙니다. 드라이버 준비가 잘 끝났고, 전원만 다시 켜면 이어서 합니다.", 0,
+              ["단말기 <b>전원</b>을 뽑고 5초 기다립니다", "전원을 다시 꽂습니다. <b>USB는 꽂아 둡니다</b>", "화면이 켜지면 나머지는 프로그램이 합니다"]),
+    "make": ("임시 프로그램을 만드는 중입니다", "내 단말기에서 읽어 만듭니다. 단말기에는 아무것도 쓰지 않습니다.", 0, None),
+    "second": ("단말기를 다시 켜는 중입니다", "1~2분 걸립니다. USB와 전원을 그대로 두세요.", 1, None),
+    "load": ("거의 다 됐습니다", "임시 프로그램을 단말기 메모리에 올리는 중입니다. 저장된 내용은 바뀌지 않습니다.", 1, None),
+}
+
+# 설치 파일 만들기: 도구가 내보내는 글 → 화면에 보일 말
+GONE = 75      # 다시 켜질 때 단말기가 안 보이는 시간은 보통 40초 안쪽. 이보다 길면 전원을 다시 켜 달라고 한다
+BUILD_STEPS = [("make_tool_backup", "백업에서 필요한 부분을 꺼내는 중"), ("GSI 준비", "받은 OS 파일의 압축을 푸는 중"), ("vendor fstab 수정", "내 단말기에 맞추는 중"),
+               ("super.img 만들기", "설치 파일을 저장하는 중"), ("super.img 확인 완료", "마지막으로 확인하는 중")]
+
+def time_text(sec):
+    sec = int(sec); return "%d초" % sec if sec < 60 else "%d분 %d초" % divmod(sec, 60)
+
+def activity(flags, d, now=None):
+    """화면 아래에 늘 움직이는 줄: (기다리는 중인가, 글). 멈춘 화면이면 None."""
+    busy, st = flags.get("busy"), flags.get("stage")
+    if not busy and d["kind"] != "progress": return (not d.get("working"), d["wait"]) if d.get("wait") else None
+    user = busy and flags.get("preparing") and st in ("power", "allow", "driver")
+    text = {"power": "전원이 다시 켜지기를 기다리는 중", "allow": "단말기에서 '허용'을 누르기를 기다리는 중", "driver": "윈도우 창에서 '예'를 누르기를 기다리는 중"}[st] if user else flags.get("doing") or "자동으로 진행하는 중"
+    at, pct = flags.get("stage_at"), flags.get("pct")
+    if at:
+        spent = max(0, (now or time.time()) - at); text += " · %s 지남" % time_text(spent)
+        if st == "power" and spent >= 120: text += " · 아직 안 보여요. 전원선과 USB를 확인해 주세요"
+        if pct and pct >= 2 and spent >= 5:
+            left = spent * (100 - pct) / pct
+            text += " · 1분 안에 끝남" if left < 60 else " · %d분쯤 남음" % round(left / 60)
+    return bool(user), text
+
+LOST = "단말기가 PC에 보이지 않습니다. 고장이 아니니 전원만 다시 켜 주세요."
+
+def page(step, lab, todo, kind="todo", btn=None, pill="—", sub="", lamp="blue", **more):
+    return dict(step=step, lamp=lamp, lab=lab, sub=sub, pill=pill, todo=todo, kind=kind, btn=btn, **more)
+
 def derive(mode, flags):
+    """지금 보여 줄 화면. 문제가 있었으면 맨 위에 주황색 카드를 붙인다."""
+    d = _derive(mode, flags)
+    if flags.get("problem") and not flags.get("busy"):
+        d["cards"] = [("bad", "!", "멈춘 까닭", flags["problem"], "", None)] + list(d.get("cards") or [])
+    return d
+
+def _prepare(flags):
+    f, step = flags["fetch"], "prepare"
+    if f is None: return page(step, "이미 있는 준비물을 찾았습니다", "전에 쓰던 폴더를 그대로 씁니다. 다시 만들지 않아도 됩니다.", btn=("② 단말기 연결하기", "prep_next", True))
+    cards = [f.card(k, str(i + 1)) for i, k in enumerate(f.state)]
+    states = [x["state"] for x in f.state.values()]
+    if f.active():
+        ready = f.done("tools")
+        return page(step, "받는 중입니다", "끊기면 멈춘 곳부터 이어서 받습니다." + (" 받는 동안 다음 단계로 넘어가도 됩니다." if ready else ""),
+                    kind="page", cards=cards, btn=("② 단말기 연결하기", "prep_next", ready), btn2=("잠시 멈추기", "fetch_pause"))
+    if all(x == "ok" for x in states):
+        have = [("ok", "✓", t, n, "있음", None) for t, n, ok in (("임시 프로그램", os.path.basename(CFG["writer_uimage"]), os.path.exists(CFG["writer_uimage"])),
+                ("순정 백업 2개", "backup 폴더", all(map(os.path.exists, dumps()))), ("설치 파일", os.path.basename(CFG["install_out"]), bool(CFG["install_out"]))) if ok]
+        return page(step, "이미 있는 준비물을 찾았습니다" if have else "준비물을 다 받았습니다",
+                    "전에 쓰던 것을 그대로 씁니다. 다시 만들지 않아도 됩니다." if have else "이제 단말기를 연결하면 됩니다.",
+                    kind="page", cards=cards[:1] + have if have else cards, btn=("② 단말기 연결하기", "prep_next", True))
+    try: free = shutil.disk_usage(BASE).free
+    except OSError: free = 0
+    need = space_needed(); enough = free >= need
+    space = ("ok" if enough else "bad", "✓" if enough else "!", "PC 빈 공간", "%dGB 필요 · 지금 %dGB 비어 있음" % (-(-need // 10**9), free // 10**9), "충분함" if enough else "부족함", None)
+    again = "bad" in states or "pause" in states
+    terms = fetch.TERMS if not f.done("tools") else None
+    return page(step, "준비물을 끝까지 받지 못했습니다" if "bad" in states else "잠시 멈췄습니다" if again else "필요한 것을 프로그램이 준비합니다",
+                "단말기에는 아무 영향이 없습니다. 받은 부분은 남아 있습니다." if again else "직접 찾거나 옮길 파일은 없습니다. 이 PC만 인터넷에 연결되어 있으면 됩니다.",
+                kind="page", cards=cards + [space], terms=terms, btn=("이어서 받기" if again else "모두 받기", "fetch_start", enough),
+                btn2=None if f.done("gsi") else ("이미 받은 OS 파일 고르기", "pick_gsi"))
+
+def _working(flags):
+    """단말기 연결 준비 / 백업 진행 화면."""
+    st = flags.get("stage") or "first"
+    if flags.get("preparing"):
+        t, desc, done, how = PREP.get(st, PREP["first"]); done = max(done, flags.get("phase") or 0)
+        if st == "power":        # 다른 것은 치우고 할 일만 크게 보여 준다
+            return page("connect", t, LOST if flags.get("lost") else desc, kind="page", how=how, alert=True, note="이 화면은 전원이 켜지면 저절로 넘어갑니다. 프로그램을 닫지 마세요.")
+        cards = [("ok", "✓", n, "준비했습니다", "준비됨", None) if i < done else ("now", str(i + 1), n, "진행하고 있습니다" if st != "power" else "단말기가 다시 켜지면 이어서 합니다", "진행 중" if st not in ("power", "allow", "driver") else "기다림", None)
+                 if i == done else ("", str(i + 1), n, "앞의 것이 끝나면 이어서 합니다", "", None) for i, n in enumerate(TWO)]
+        return page("connect", t, desc, kind="page" if st in ("power", "allow", "driver") else "progress", cards=cards, how=how, wait="단말기를 기다리는 중…" if st in ("power", "allow") else None)
+    order = ["dump1", "dump2", "check", "build"]; at = order.index(st) if st in order else (3 if st == "gsi" else 0); pct = flags.get("pct")
+    f, cards = flags.get("fetch"), [("ok", "✓", "임시 프로그램 올리기", "단말기 메모리에만 있습니다 · 저장된 내용은 그대로", "완료", None)]
+    rows = (("첫 번째 백업", "순정 전체를 PC에 저장합니다"), ("두 번째 백업", "한 번 더 저장합니다"), ("두 백업이 똑같은지 비교", "다르면 쓰지 않습니다"),
+            ("내 단말기용 설치 파일 만들기", "백업과 받은 OS 파일로 PC에서 만듭니다"))
+    for i, (n, note) in enumerate(rows):
+        if i == 3 and st == "gsi" and f is not None: cards.append(f.card("gsi", "5"))
+        elif i < at: cards.append(("ok", "✓", n, note, "완료", None))
+        elif i == at: cards.append(("now", str(i + 2), n, "%.1fGB / %.1fGB" % (DUMP_SIZE * pct / 1e11, DUMP_SIZE / 1e9) if pct is not None and i < 2 else flags.get("detail") or note, "%d%%" % pct if pct is not None else "진행 중", pct))
+        else: cards.append(("", str(i + 2), n, note, "기다림", None))
+    building = st in ("build", "gsi")
+    return page("backup", "내 단말기용 설치 파일을 만듭니다" if building else "단말기 전체를 백업합니다",
+                "PC에서만 하는 일입니다. 몇 분 걸립니다." if building else "백업 두 개가 똑같은지 확인합니다. 1~3분 걸립니다." if st == "check" else "문제가 생겼을 때 되돌릴 유일한 파일입니다. 한 번에 15~20분쯤 걸립니다.",
+                kind="page", cards=cards, note="전원과 USB를 빼지 마세요. PC가 절전으로 꺼지지 않게 막아 둡니다.", wait="자동으로 진행합니다")
+
+def _derive(mode, flags):
     vidpid = ("%04x:%04x" % mode) if mode else "—"
+    if flags.get("preparing") or flags.get("backing"): return dict(_working(flags), pill=vidpid)
+    up = flags.get("update")
+    if up and up.state and not flags.get("busy"):
+        notes = "".join("<br>· " + html.escape(str(n)) for n in (up.info.get("notes") or [])[:6])
+        return page("prepare", "새 판 %s 로 바꾸는 중입니다" % up.info["version"], "끝나면 프로그램이 저절로 다시 열립니다. 단말기와 백업은 그대로입니다.", kind="page", cards=[up.card()], pill=vidpid,
+                    note="<b>바뀐 점</b>" + notes if notes else None, btn2=("이번에는 그냥 쓰기", "update_skip"), wait="자동 업데이트 중", working=True)
+    if flags.get("prep_ok") is False and not any(flags.get(k) for k in ("busy", "installed", "restored", "featured", "finished")): return dict(_prepare(flags), pill=vidpid)
     if flags.get("flashing"):
         return dict(step="install", lamp="blue", lab="리니지OS 설치 중", sub="쓰면서 되읽어 검증 · 뽑지 마세요",
                     pill=vidpid, todo="설치 중입니다. 끝날 때까지 기다리세요.", kind="progress", btn=None)
-    if flags.get("backing"):
-        return dict(step="backup", lamp="blue", lab="순정 백업 진행 중", sub="끝날 때까지 USB를 뽑지 마세요",
-                    pill=vidpid, todo="순정 전체를 저장·검증 중입니다. (약 10분)", kind="progress", btn=None)
-    done = flags.get("installed") or flags.get("restored")
+    if flags.get("featuring"):
+        return dict(step="features", lamp="blue", lab="기능을 바꾸는 중", sub="쓰면서 되읽어 검증 · 뽑지 마세요",
+                    pill=vidpid, todo="고른 기능만 바꾸고 있습니다. 앱과 저장된 내용은 그대로 둡니다.", kind="progress", btn=None)
+    done = flags.get("installed") or flags.get("restored") or flags.get("featured")
     if flags.get("rebooting") or (done and mode is None):
         return dict(step="firstboot", lamp="blue", lab="기기가 다시 켜지는 중", sub="연결이 잠깐 끊기는 것은 정상입니다",
-                    pill=vidpid, todo="기록은 끝났습니다. 첫 부팅은 5~15분 걸릴 수 있으니 전원과 USB를 그대로 두세요.",
+                    pill=vidpid, todo="기록은 끝났습니다. %s 전원과 USB를 그대로 두세요." % (
+                        "1~2분이면 켜집니다." if flags.get("featured") else "첫 부팅은 5~15분 걸릴 수 있으니"),
                     kind="progress", btn=None)
     if flags.get("restoring"):
         return dict(step="install", lamp="blue", lab="순정으로 복구 중", sub="쓰면서 되읽어 검증 · 뽑지 마세요",
@@ -176,73 +331,114 @@ def derive(mode, flags):
     if done and mode == LOADER:
         return dict(step="firstboot", lamp="warn", lab="아직 작업 모드입니다", sub="기록은 끝났어요",
                     pill=vidpid, todo="🔌 전원선을 뽑고 5초 뒤 다시 꽂으세요.", kind="warn", btn=None)
+    if flags.get("featured") and mode in (ANDROID, BOOTED):
+        return dict(step="firstboot", lamp="ok", lab="기능을 바꿨습니다", sub="단말기가 켜지고 있어요",
+                    pill=vidpid, todo="화면이 켜지면 설정에서 '옆면 불빛'이나 '소리 크기'를 찾아보세요. (고른 경우)",
+                    kind="ok", btn=("마침", "finish", True))
     if flags.get("installed") and mode == ANDROID:
         return dict(step="firstboot", lamp="blue", lab="첫 부팅 중", sub="5~15분 걸릴 수 있어요",
                     pill=vidpid, todo="화면이 멈춘 것처럼 보여도 전원을 끊지 마세요. 다 켜지면 자동으로 알려 드립니다.",
                     kind="progress", btn=None)
-    if mode == BOOTED:
-        return dict(step="firstboot", lamp="ok", lab="LineageOS가 켜져 있어요 🎉", sub="다시 설치하려면 설정에서 USB 디버깅을 켜세요",
-                    pill=vidpid, todo="축하합니다! 이제 인터넷에 연결하고 플레이스토어에 로그인하세요. 시스템 업데이트는 설치하지 마세요.", kind="ok",
-                    btn=("마침", "finish", True))
-    if mode is None:
-        return dict(step="connect", lamp="off", lab="기기가 연결되지 않았어요", sub="USB와 전원을 확인하세요",
-                    pill="—", todo="기기를 켜고 USB로 연결하세요. 연결되면 자동 안내됩니다.", kind="todo", btn=None)
-    if mode == ANDROID:
-        return dict(step="connect", lamp="blue", lab="평소 안드로이드 상태", sub="작업 모드로 들어갈 준비 완료",
-                    pill=vidpid, todo="아래 버튼을 누르면 백업용 작업 모드로 전환합니다(기기 재시작).",
-                    kind="todo", btn=("① 작업 모드로 들어가기", "enter_loader", True))
-    if mode == FASTBOOT:
-        return dict(step="connect", lamp="blue", lab="fastboot 모드", sub="로더를 올릴 수 있어요",
-                    pill=vidpid, todo="아래 버튼을 누르면 writer 로더를 올립니다.", kind="todo",
-                    btn=("writer 로더 올리기", "raw_boot", os.path.exists(CFG["writer_uimage"])))
+    if mode == BOOTED and (done or flags.get("finished")):
+        return page("firstboot", "LineageOS가 켜져 있어요 🎉", "축하합니다! 이제 인터넷에 연결하고 플레이스토어에 로그인하세요. 시스템 업데이트는 설치하지 마세요.",
+                    kind="ok", btn=("마침", "finish", True), pill=vidpid, lamp="ok")
+    if mode is None and flags.get("lost"):
+        t, _, _, how = PREP["power"]
+        return page("connect", t, LOST, kind="page", how=how[:2] + ["화면이 켜지면 <b>아래에 단추가 다시 나타납니다</b>. 그 단추를 누르세요"], alert=True, pill=vidpid, wait="전원이 다시 켜지기를 기다리는 중")
+    if mode is None or mode == BOOTED or (mode[0] == 0x2207 and mode not in (ANDROID, LOADER)):
+        return page("connect", "단말기에서 USB 디버깅을 켜 주세요" if mode else "단말기를 연결해 주세요", "켜지면 프로그램이 알아채고 저절로 다음으로 넘어갑니다.",
+                    kind="page", how=USB_STEPS, note="다 했는데도 넘어가지 않으면 <b>단말기 전원을 뽑고 5초 뒤 다시 꽂아 주세요.</b><br>설치가 끝날 때까지 단말기는 인터넷에 연결하지 마세요. 인터넷은 PC만 쓰면 됩니다.", pill=vidpid, wait="단말기를 기다리는 중…")
+    fresh = not os.path.exists(CFG["writer_uimage"]) or not all(map(usb_driver.known, usb_driver.ALLOWED))
+    if mode in (ANDROID, FASTBOOT) or (mode == LOADER and flags.get("writer_up") is False):
+        if fresh:
+            return page("connect", "단말기를 찾았습니다", "PC가 단말기를 읽을 수 있게 준비합니다. 처음 한 번만 하며, 따로 고를 것은 없습니다.", kind="page", pill=vidpid,
+                        how=["아래 <b>단말기 준비</b>를 누릅니다. 단말기가 몇 번 다시 켜집니다", "윈도우가 <b>이 앱이 디바이스를 변경하도록 허용할지</b> 물으면 <b>예</b>를 누릅니다"],
+                        note="<b>마우스나 키보드는 바뀌지 않습니다.</b> 토스 단말기 한 대의 드라이버만 바꾸고, 윈도우에 들어 있는 마이크로소프트 드라이버를 씁니다.",
+                        btn=("단말기 준비", "connect", True))
+        return page("connect", "단말기를 찾았습니다", "아래 버튼을 누르면 단말기가 다시 켜지면서 작업 모드로 들어갑니다. 저장된 내용은 바뀌지 않습니다.", pill=vidpid,
+                    btn=("작업 모드로 들어가기", "connect", True))
     if mode == LOADER:
         if not flags.get("backup_done"):
-            return dict(step="backup", lamp="blue", lab="로더(작업 모드)", sub="순정 백업을 시작할 수 있어요",
-                        pill=vidpid, todo="먼저 순정 전체를 백업합니다. 이미 만든 백업이 있으면 덮어쓰지 않고 확인만 합니다.",
-                        kind="todo", btn=("② 순정 백업 시작", "backup", True))
+            have = all(map(os.path.exists, dumps()))
+            return page("backup", "백업을 확인합니다" if have else "단말기 전체를 백업합니다",
+                        "이미 만든 백업이 있습니다. 덮어쓰지 않고 확인만 합니다." if have else "문제가 생겼을 때 되돌릴 유일한 파일입니다. 버튼은 처음 한 번만 누르면 됩니다.",
+                        pill=vidpid, btn=("③ 백업 확인" if have else "③ 순정 백업 시작", "backup", True), note="두 번 저장해서 똑같은지 비교하므로 30~40분쯤 걸립니다." if not have else None)
         if not CFG["install_out"]:
-            return dict(step="install", lamp="warn", lab="설치 이미지가 필요해요", sub="구글 포함판 이미지 폴더를 골라 주세요",
-                        pill=vidpid, todo="GUIDE.md 3단계로 만든 'lineageos-23.2-…' 폴더를 고르세요.",
-                        kind="todo", btn=("설치 이미지 폴더 고르기", "pick_image", True))
-        return dict(step="install", lamp="blue", lab="로더(작업 모드)", sub="설치를 시작할 수 있어요",
-                    pill=vidpid, todo="설치를 시작합니다. 먼저 점검(드라이런)으로 확인한 뒤 실제 설치합니다.",
-                    kind="todo", btn=("③ 설치 시작", "install", True))
+            return page("backup", "내 단말기용 설치 파일을 만들어야 합니다", "백업은 끝났습니다. 백업과 받은 OS 파일로 PC에서 만듭니다.", kind="page", pill=vidpid,
+                        cards=[flags["fetch"].card("gsi", "1")] if flags.get("fetch") else None,
+                        btn=("설치 파일 만들기", "build", True), btn2=("이미 만든 폴더 고르기", "pick_image"))
+        if flags.get("features") is None:
+            return page("features", "함께 넣을 기능을 고르세요", "고르지 않아도 리니지OS는 그대로 설치됩니다. 나중에 '기능 넣기·빼기'로 바꿀 수 있습니다.", kind="choose", pill=vidpid,
+                        btn=("⑤ 설치로 넘어가기", "features_ok", True), btn2=("기본 OS만 설치", "features_none"))
+        chosen = flags["features"]
+        return page("install", "설치할 준비가 끝났습니다", "먼저 점검한 뒤, 한 번 더 물어보고 설치합니다.", kind="page", pill=vidpid,
+                    cards=[("ok", "✓", "순정 백업 2개", "두 백업이 똑같습니다", "확인함", None), ("ok", "✓", "내 단말기용 설치 파일", "LineageOS 23.2 · 구글 포함판", "준비됨", None),
+                           ("ok", "✓", "함께 넣을 기능", feature_names(chosen), "%d개" % len(chosen), None)],
+                    note="<b>설치하면 단말기 안의 앱·사진·설정이 모두 지워집니다.</b>", btn=("⑤ 설치 시작", "install", True), btn2=("기능 다시 고르기", "features_again"))
     return dict(step="connect", lamp="warn", lab="알 수 없는 상태", sub=vidpid, pill=vidpid,
-                todo="예상치 못한 모드입니다. 취소(정상으로 되돌리기)나 비상 복구를 쓰세요.", kind="warn", btn=None)
+                todo="예상치 못한 모드입니다. 단말기 전원을 뽑았다 꽂아 주세요.", kind="warn", btn=None)
 
 # ---- 컨트롤러: 작업 실행(블로킹) · UI가 스레드로 호출 ----------------------
 class Controller:
-    # UI가 보여줄 작업에 대한 확인 문구
-    CONFIRM = {
-        "enter_loader": "작업 모드로 들어가면 기기가 재시작됩니다.\n(설치를 시작할 때만 누르세요)\n\n계속할까요?",
-        "raw_boot": "writer 로더를 기기에 올립니다.\n\n계속할까요?",
-    }
-
     def __init__(self, log):
         self.log = log  # log(tag, text)
+        self.fetch = fetch.Fetch(BASE, os.path.join(WORK, "downloads"), log)
         self.flags = {"backup_done": False, "backing": False, "flashing": False, "busy": False,
-                      "restoring": False, "rebooting": False, "installed": False, "restored": False}
+                      "restoring": False, "rebooting": False, "installed": False, "restored": False,
+                      "featuring": False, "featured": False, "preparing": False, "finished": False,
+                      "writer_up": None, "stage": None, "pct": None, "problem": "", "fetch": self.fetch,
+                      "prep_ok": None, "features": None, "stage_at": None, "detail": "", "doing": "", "lost": False, "update": None}   # features: 고른 기능(아직 안 골랐으면 None)
         self.proc_box = {"p": None}
-        self.stop = threading.Event()
+        self.stop, self.why, self.helper = threading.Event(), "", None
         self.stop_file = os.path.join(tempfile.gettempdir(), "plf02wh-stop-%d" % os.getpid())
         self._lock = threading.Lock()
 
     # --- 작업은 한 번에 하나만 ---
-    def _job(self, fn, *flags):
+    def _job(self, fn, *flags, doing=""):
         """다른 작업이 돌고 있으면 시작하지 않는다. 예외가 나도 상태를 반드시 되돌린다."""
         if not self._lock.acquire(blocking=False):
             self.log("y", "다른 작업이 진행 중입니다."); return False
         try:
+            writing = bool({"flashing", "restoring", "featuring"} & set(flags))   # 쓰다 멈췄을 때는 전원을 끊으라고 하지 않는다
             self.stop.clear(); self._clear_stop_file()
-            self.flags["busy"] = True
+            self.flags.update(busy=True, problem="", stage=None, pct=None, phase=0, stage_at=time.time(), detail="", doing=doing, lost=False); self.why = ""
+            self._awake(True)
             for f in flags: self.flags[f] = True
-            return fn()
+            result = fn()
+            if result is False and self.why and not self.flags["problem"]: self._fail("점검을 통과하지 못했습니다")
+            return result
         except Exception as e:
-            self.log("y", "작업 실패: %s" % e); return False
+            self._fail("작업 실패: %s" % e); return False
         finally:
+            if self.flags["problem"] and not writing and self.flags["stage"] not in ("build", "gsi") and mode_key()[0] is None: self.flags["lost"] = True
             for f in flags: self.flags[f] = False
+            self._awake(False)
             self.flags["rebooting"] = self.flags["busy"] = False
             self._clear_stop_file(); self._lock.release()
+
+    @staticmethod
+    def _awake(on):
+        """작업하는 동안 PC 가 절전으로 들어가지 않게 한다."""
+        try: ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
+        except (AttributeError, OSError): pass
+
+    def _fail(self, text):
+        """사용자가 볼 수 있게 화면에도 남긴다."""
+        if self.stop.is_set() and not self.flags["flashing"] and not self.flags["restoring"] and not self.flags["featuring"]: text = "사용자가 중단했습니다"
+        elif self.why and self.why not in text: text += " — " + self.why
+        self.flags["problem"] = text; self.log("y", text); return False
+
+    def _stage(self, name):
+        self.flags.update(stage=name, pct=None, stage_at=time.time(), detail="")
+
+    def _progress(self, tag, text):
+        m = re.match(r"\s*(\d+(?:\.\d+)?)%", text)
+        if m: self.flags["pct"] = min(100.0, float(m.group(1)))
+        if self.flags["stage"] == "build":
+            for i, (key, say) in enumerate(BUILD_STEPS):
+                if key in text: self.flags["detail"] = "%d단계 중 %d · %s" % (len(BUILD_STEPS), i + 1, say); break
+        if text.startswith("[중단]"): self.why = text[4:].strip()
+        self.log(tag, text)
 
     def _clear_stop_file(self):
         try: os.remove(self.stop_file)
@@ -250,34 +446,177 @@ class Controller:
 
     def _run(self, cmd, env=None):
         if self.stop.is_set(): return 130
-        return run_stream(cmd, dict(env or {}, PLF_STOP_FILE=self.stop_file), self.log, self.proc_box)
+        return run_stream(cmd, dict(env or {}, PLF_STOP_FILE=self.stop_file), self._progress, self.proc_box)
 
     def seen(self, mode):
         """리니지OS가 완전히 켜진 것을 확인하면 설치 흐름을 끝낸다."""
-        if mode == BOOTED and not self.flags["busy"]:
-            self.flags["installed"] = False
+        if mode != LOADER: self.flags["writer_up"] = None
+        if mode is not None and not self.flags["busy"]: self.flags["lost"] = False
+        if self.flags["busy"]: return
+        if mode == LOADER and self.flags["writer_up"] is None: self.flags["writer_up"] = writer_running()
+        if mode == BOOTED and self.flags["installed"]:
+            self.flags["installed"] = False; self.flags["finished"] = True
+
+    def free(self):
+        """아직 아무 일도 시작하지 않았는가. 이때만 프로그램을 새 판으로 바꾼다."""
+        f = self.flags; return not f["busy"] and f["prep_ok"] is False and not self.fetch.active()
+
+    def hold(self):
+        """업데이트로 닫히기 직전, 다른 작업이 시작되지 못하게 잡는다. 이미 무언가 시작했으면 False."""
+        if not self._lock.acquire(blocking=False): return False
+        if self.free(): return True
+        self._lock.release(); return False
 
     # --- 개별 작업(블로킹) ---
-    def enter_loader(self):
-        def go():
-            ok = self._run(adb("shell", "reboot", "bootloader")) == 0
-            self.log("t", "fastboot 전환 대기…"); return ok
-        return self._job(go)
+    def connect(self):
+        """평소 상태 → (처음이면 드라이버·임시 프로그램 준비) → 작업 모드. 단말기에는 아무것도 쓰지 않는다."""
+        return self._job(self._connect, "preparing")
 
-    def raw_boot(self):
-        return self._job(lambda: self._run(py("enter_writer_rawboot.py", CFG["writer_uimage"])) == 0)
+    def _until(self, test, seconds):
+        end = time.time() + seconds
+        while time.time() < end and not self.stop.is_set():
+            if test(): return True
+            self.stop.wait(0.5)
+        return False
+
+    def _booted(self):
+        return out(adb("shell", "getprop", "sys.boot_completed")) == "1"
+
+    def _go(self, target, mode, stage):
+        """평소 상태까지 기다린 뒤 target 상태로 다시 켠다."""
+        for _ in range(4):      # 도중에 전원을 다시 켜면 평소 상태로 돌아오므로 처음부터 다시 한다
+            if mode_key()[0] == mode: return True
+            if mode_key()[0] == FASTBOOT: self._run(fb("reboot"))
+            self._stage(stage)
+            if not self._seen_as((ANDROID, mode), 3600, stage): return self._fail("단말기가 다시 켜지지 않았습니다")
+            if mode_key()[0] == mode: return True
+            def up():
+                if self._booted() or mode_key()[0] is None: return True
+                self.flags["stage"] = "allow" if "unauthorized" in out([CFG["adb"], "devices"]) else stage
+            if not self._until(up, 300): return self._fail("단말기가 응답하지 않습니다. 토스 단말기를 한 대만 연결하고, 단말기 화면에서 USB 디버깅을 '허용'해 주세요")
+            if mode_key()[0] is None: continue
+            self._stage(stage); self._run(adb("shell", "sync"))
+            if self._run(adb("reboot", target)) != 0:
+                if mode_key()[0] is None: continue
+                return self._fail("단말기를 작업 상태로 바꾸지 못했습니다")
+            self._until(lambda: mode_key()[0] != ANDROID, 20)
+            if self._seen_as((mode, ANDROID), 3600, stage) and mode_key()[0] == mode: return True
+            if self.stop.is_set(): break
+        return self._fail("단말기가 작업 상태로 들어가지 않았습니다. 다시 해 주세요")
+
+    def _seen_as(self, modes, seconds, stage):
+        """단말기가 modes 상태로 보일 때까지 기다린다. 너무 오래 안 보이면 전원을 다시 켜 달라고 화면에 알린다."""
+        gone = [time.time()]
+        def look():
+            m = mode_key()[0]
+            if m is not None or usb_driver.present():
+                gone[0] = time.time()
+                if self.flags["stage"] == "power": self.flags["lost"] = False; self._stage(stage)
+            elif time.time() - gone[0] > GONE and self.flags["stage"] != "power":
+                self.flags["lost"] = True; self._stage("power")
+            return m in modes
+        return self._until(look, seconds)
+
+    def _alive(self, code):
+        if code == "18D1:D00D": return "fastboot" in out(fb("devices"))
+        try:
+            import usb.core, usb.util, libusb_package
+            d = usb.core.find(idVendor=0x2207, idProduct=0x330c, backend=libusb_package.get_libusb1_backend())
+            if d is None: return False
+            try: d.get_active_configuration(); return True
+            finally: usb.util.dispose_resources(d)
+        except Exception: return False
+
+    def _driver(self, code, target, mode, stage):
+        """단말기 드라이버를 준비한다. 바꾼 뒤 연결이 끊기면 전원을 다시 켜 달라고 안내한다."""
+        self._until(lambda: usb_driver.present().count(mode) >= 1, 10)
+        if usb_driver.ready(code): 
+            if self._until(lambda: self._alive(code), 10): return True
+            self.flags["lost"] = True; return self._replug(code, target, mode, stage)
+        if usb_driver.present().count(mode) != 1: return self._fail("토스 단말기를 한 대만 연결해 주세요. 드라이버는 바꾸지 않았습니다")
+        self.flags["phase"] = usb_driver.ALLOWED.index(code); self._stage("driver")
+        if not self.helper:
+            base = os.path.join(tempfile.mkdtemp(prefix="plf-driver-"), "helper")
+            self.helper = (base + ".log", base + ".stop")
+            with open(self.helper[0], "w"): pass          # 미리 만들어 둬야 관리자 권한 도우미가 쓴 내용을 읽을 수 있다
+            need = [c for c in usb_driver.ALLOWED if c == code or not usb_driver.known(c)]
+            if not usb_driver.start_helper(*self.helper, need, py("usb_driver.py")):
+                self.helper = None
+                return self._fail("윈도우 창에서 '아니요'를 눌렀거나 창이 닫혔습니다. 다시 누르고 '예'를 골라 주세요. 바꾼 것은 없습니다")
+        def said():
+            try:
+                with open(self.helper[0], encoding="utf-8") as f: return f.read()
+            except OSError: return ""
+        if not self._until(lambda: "[완료] " + code in said() or "[실패]" in said() or usb_driver.known(code), 120) or "[실패]" in said():
+            self.log("t", said()); return self._fail("드라이버를 준비하지 못했습니다. 단말기에는 아무 영향이 없습니다. " + said().split("[실패]")[-1].strip()[:120])
+        self.log("g", "드라이버 준비 완료: " + code)
+        self._stage(stage); self.stop.wait(4)
+        if self._until(lambda: self._alive(code), 5): return True
+        return self._replug(code, target, mode, stage)
+
+    def _replug(self, code, target, mode, stage):
+        """전원을 다시 켜 달라고 하고, 켜지면 하던 상태로 되돌아간다."""
+        self._stage("power")
+        if not self._until(lambda: mode_key()[0] in (ANDROID, FASTBOOT), 3600): return self._fail("단말기가 다시 켜지지 않았습니다")
+        self.flags["lost"] = False
+        return self._go(target, mode, stage) and (self._until(lambda: usb_driver.ready(code) and self._alive(code), 15) or self._fail("드라이버를 바꿨지만 단말기를 읽지 못했습니다"))
+
+    def _connect(self):
+        self.helper, first = None, "2207:330C"
+        try:
+            if mode_key()[0] == LOADER and writer_running(): self.flags["writer_up"] = True; return True
+            need = not os.path.exists(CFG["writer_uimage"])
+            if need or not usb_driver.known(first):
+                if not self._go("loader", LOADER, "first") or not self._driver(first, "loader", LOADER, "first"): return False
+                if need:
+                    self._stage("make")
+                    if self._run(py("make_loader.py", CFG["writer_uimage"])) != 0: return self._fail("단말기에서 재료를 읽지 못했습니다")
+            if mode_key()[0] == LOADER:
+                self._stage("second"); self._run(py("device_reset.py"))
+                self._until(lambda: mode_key()[0] != LOADER, 20)
+            if not self._go("bootloader", FASTBOOT, "second") or not self._driver("18D1:D00D", "bootloader", FASTBOOT, "second"): return False
+            self._stage("load")
+            if self._run(py("enter_writer_rawboot.py", CFG["writer_uimage"])) != 0 or not self._until(writer_running, 15):
+                return self._fail("임시 프로그램을 올리지 못했습니다. 다시 해 주세요")
+            self.flags["writer_up"] = True; return True
+        finally:
+            if self.helper:
+                with open(self.helper[1], "w"): pass      # 관리자 권한으로 도는 도우미를 끝낸다
 
     @staticmethod
     def dump_paths():
-        return [os.path.join(CFG["backup_dir"], "stock-dump%d.img" % i) for i in (1, 2)]
+        return dumps()
 
     def backup(self):
         """순정 전체를 2번 저장해 비교한다. 이미 있는 백업은 절대 덮어쓰지 않는다."""
         def go():
             self.flags["backup_done"] = False
             self.flags["backup_done"] = self._backup()
-            return self.flags["backup_done"]
+            return self.flags["backup_done"] and (image_ready() or self._build())
         return self._job(go, "backing")
+
+    def build(self):
+        return self._job(lambda: image_ready() or self._build(), "backing")
+
+    def _build(self):
+        """순정 백업 + 받은 OS 파일 → 내 단말기용 설치 이미지. PC 에서만 한다."""
+        self._stage("gsi")
+        if not self.fetch.done("gsi") and not self.fetch.active(): self.fetch.start()
+        self._until(lambda: self.fetch.done("gsi") or not self.fetch.active(), 6 * 3600)
+        if not self.fetch.done("gsi"): return self._fail("OS 파일을 끝까지 받지 못했습니다. 인터넷을 확인하고 다시 눌러 주세요. 백업은 안전하게 저장되어 있습니다")
+        self._stage("build"); gsi = self.fetch.path("gsi")
+        if not self.fetch.verified("gsi", gsi):
+            os.remove(gsi); self.fetch.state["gsi"].update(state="wait", got=0)
+            return self._fail("받은 OS 파일이 손상되어 지웠습니다. 다시 누르면 새로 받습니다")
+        if shutil.disk_usage(WORK).free < BUILD_SPACE: return self._fail("PC 빈 공간이 부족합니다. %dGB 이상 비워 주세요" % (BUILD_SPACE // 10**9))
+        parts = os.path.join(WORK, "backup"); scratch = os.path.join(WORK, ".work")      # 둘 다 이 프로그램이 만드는 임시 폴더
+        for d in (parts, scratch): shutil.rmtree(d, ignore_errors=True)
+        try:
+            ok = self._run(py("make_tool_backup.py", dumps()[0], os.path.join(parts, "stock892"))) == 0 and self._run([BUILDER], {"PLF_HOME": WORK}) == 0
+        finally:
+            for d in (parts, scratch): shutil.rmtree(d, ignore_errors=True)
+        if self.stop.is_set() or not ok or not image_ready(): return self._fail("설치 파일을 만들지 못했습니다. 백업은 안전하게 저장되어 있습니다")
+        self.log("g", "설치 파일 준비 완료"); return True
 
     def _backup(self):
         os.makedirs(CFG["backup_dir"], exist_ok=True)
@@ -285,20 +624,19 @@ class Controller:
         missing = [d for d in dumps if not os.path.exists(d)]
         for d in dumps:
             if d not in missing and os.path.getsize(d) != DUMP_SIZE:
-                self.log("y", "기존 백업의 크기가 맞지 않습니다: %s — 다른 곳으로 옮긴 뒤 다시 시도하세요" % d)
-                return False
+                return self._fail("기존 백업의 크기가 맞지 않습니다: %s — 다른 곳으로 옮긴 뒤 다시 시도하세요" % d)
         parts = {d: d + ".part" for d in missing}   # 검증을 통과하기 전까지는 임시 이름
         self._drop(parts.values())                  # 지난번에 중단된 임시 파일
         try:
             need = DUMP_SIZE * len(missing)
             if missing and shutil.disk_usage(CFG["backup_dir"]).free < need + (1 << 30):
-                self.log("y", "디스크 공간이 부족합니다. %d GB 이상 비워 주세요" % (need // 10**9 + 2))
-                return False
+                return self._fail("디스크 공간이 부족합니다. %d GB 이상 비워 주세요" % (need // 10**9 + 2))
             if not missing:
                 self.log("t", "이미 만든 백업이 있어 새로 읽지 않고 확인만 합니다")
             for d in missing:
+                self._stage("dump%d" % (dumps.index(d) + 1))
                 if self._run(py("backup_full.py", parts[d], "--require-stock")) != 0:
-                    self.log("y", "백업을 마치지 못했습니다"); return False
+                    return self._fail("백업을 마치지 못했습니다")
             if not self._verify_dumps([parts.get(d, d) for d in dumps]):
                 return False
             for d in missing:
@@ -315,28 +653,59 @@ class Controller:
 
     def _verify_dumps(self, dumps):
         """두 덤프가 같고 순정 892 인지 확인."""
+        self._stage("check")
         self.log("t", "해시 비교 중… (몇 분 걸립니다)")
-        a, b = self._sha(dumps[0]), self._sha(dumps[1])
+        self.flags["pct"] = 0.0
+        a, b = self._sha(dumps[0], 0), self._sha(dumps[1], 50)
         if self.stop.is_set(): return False
         if a != b:
-            self.log("y", "두 백업의 해시가 서로 다릅니다(불일치) — 이 백업은 쓰지 않습니다"); return False
+            return self._fail("두 백업의 해시가 서로 다릅니다(불일치) — 이 백업은 쓰지 않습니다")
         if self._run(py("flash_lineage.py", "--restore", dumps[0], "--verify-only")) != 0:
-            self.log("y", "이 백업은 순정(892) 백업이 아닙니다"); return False
+            return self._fail("이 백업은 순정(892) 백업이 아닙니다")
         return True
 
-    def _sha(self, p):
-        h = hashlib.sha256()
+    def _sha(self, p, base=0):
+        h, size, got = hashlib.sha256(), max(1, os.path.getsize(p)), 0
         with open(p, "rb") as f:
             for b in iter(lambda: f.read(1 << 22), b""):
                 if self.stop.is_set(): return ""
-                h.update(b)
+                h.update(b); got += len(b); self.flags["pct"] = base + 50 * got / size
         return h.hexdigest()
 
     def install_check(self):
         """점검(드라이런)만. 통과하면 True."""
         self.log("t", "설치 전 점검(드라이런)…")
-        return self._job(lambda: self._run(
-            py("flash_lineage.py", "--image-dir", CFG["install_out"], "--check")) == 0)
+        def go():
+            chosen = self.flags["features"] or ()
+            if chosen and self._run(self._feature_cmd(chosen, "--verify-only")) != 0: return False
+            return self._run(py("flash_lineage.py", "--image-dir", CFG["install_out"], "--check")) == 0
+        return self._job(go, doing="설치해도 되는지 점검하는 중")
+
+    @staticmethod
+    def _feature_cmd(chosen, *more):
+        return py("flash_features.py", "--image-dir", CFG["install_out"], "--features", ",".join(chosen), *more)
+
+    def features_read(self):
+        """단말기에 지금 들어 있는 기능(읽기 전용). 못 읽으면 False, 알 수 없는 내용이면 None."""
+        got = []
+        def log(tag, text):
+            if text.startswith("[들어 있는 기능]"): got.append(text.split("]", 1)[1].strip())
+            self.log(tag, text)
+        def go():
+            self.log("t", "지금 들어 있는 기능을 읽는 중…")
+            return run_stream(self._feature_cmd((), "--check"), {"PLF_STOP_FILE": self.stop_file}, log, self.proc_box) == 0
+        if not self._job(go, doing="단말기에 든 기능을 읽는 중") or not got: return False
+        if got[-1] == "모름": return None
+        return tuple(k for k, _, _ in FEATURES if k in got[-1].split(","))
+
+    def features_check(self, chosen):
+        """이미 설치한 리니지OS에 기능만 바꾸기 전 점검(읽기 전용)."""
+        self.log("t", "기능 바꾸기 전 점검…")
+        return self._job(lambda: self._run(self._feature_cmd(chosen, "--check")) == 0, doing="바꿔도 되는지 점검하는 중")
+
+    def features_flash(self, chosen):
+        """기능만 바꾼다. 반드시 features_check 통과 + UI 확인 후 호출."""
+        return self._job(lambda: self._write("featuring", "featured", "기능 바꾸기 완료", chosen, "FEATURES"), "featuring")
 
     def install_flash(self):
         """실제 설치. 반드시 install_check 통과 + UI 확인 후 호출. (스크립트가 쓰기 직전에 다시 점검한다)"""
@@ -348,7 +717,7 @@ class Controller:
         def go():
             dumps = self.dump_paths()
             if not all(os.path.exists(d) for d in dumps):
-                self.log("y", "순정 백업 2개가 모두 있어야 합니다: %s" % CFG["backup_dir"]); return False
+                return self._fail("순정 백업 2개가 모두 있어야 합니다: %s" % CFG["backup_dir"])
             self.log("t", "순정 복구 전 점검…")
             return self._verify_dumps(dumps) and \
                 self._run(py("flash_lineage.py", "--restore", dumps[0], "--check")) == 0
@@ -360,15 +729,23 @@ class Controller:
             "restoring", "restored", "순정 복구 완료", ["--restore", self.dump_paths()[0]], "RESTORE"), "restoring")
 
     def _write(self, active, done, msg, args, confirm):
-        self.flags["installed"] = self.flags["restored"] = False
-        if self._run(py("flash_lineage.py", *args), {"PLF_CONFIRM": confirm}) != 0:
-            self.log("y", "끝까지 쓰지 못했습니다. 전원을 뽑지 말고 같은 작업을 다시 시도하세요")
-            return False
+        self.flags["installed"] = self.flags["restored"] = self.flags["featured"] = False
+        self.flags["doing"] = {"FEATURES": "기능을 쓰고 확인하는 중", "FLASH": "단말기에 쓰고 확인하는 중"}.get(confirm, "순정으로 되돌려 쓰는 중"); self._stage("write")
+        cmd = self._feature_cmd(args) if confirm == "FEATURES" else py("flash_lineage.py", *args)
+        if self._run(cmd, {"PLF_CONFIRM": confirm}) != 0:
+            return self._fail("끝까지 쓰지 못했습니다. 전원을 뽑지 말고 같은 작업을 다시 시도하세요")
+        chosen = self.flags["features"] or ()
+        if confirm == "FLASH" and chosen:
+            self._stage("write"); self.flags["doing"] = "고른 기능을 넣는 중"
+            self.log("t", "기능 넣는 중: " + feature_names(chosen))
+            if self._run(self._feature_cmd(chosen), {"PLF_CONFIRM": "FEATURES"}) != 0:
+                self.log("y", "리니지OS 설치는 끝났지만 기능을 넣지 못했습니다. 켜진 뒤 '기능 넣기·빼기'로 다시 넣을 수 있습니다")
         self.flags["rebooting"] = True; self.flags[done] = True; self.flags[active] = False
+        self._stage("boot"); self.flags["doing"] = "단말기가 켜지기를 기다리는 중"
         self.stop.clear()
         self.log("g", msg + " — 재부팅합니다")
         if self._run(py("device_reset.py")) == 0:
-            self.log("y", "첫 부팅은 5~15분 걸립니다. 전원을 끊지 마세요")
+            self.log("y", "1~2분 기다리면 켜집니다. 전원을 끊지 마세요" if confirm == "FEATURES" else "첫 부팅은 5~15분 걸립니다. 전원을 끊지 마세요")
         else:
             self.log("y", "자동 재부팅이 안 됐습니다. 기록은 끝났으니 전원을 뽑았다 꽂아 주세요")
         return True
@@ -383,16 +760,19 @@ class Controller:
                 return self._run(fb("reboot")) == 0
             if mode == LOADER:
                 self.log("t", "기기를 정상으로 되돌리는 중(로더 리셋)…")
-                return self._run(py("device_reset.py")) == 0
+                if self._run(py("device_reset.py")) != 0: return self._fail("자동으로 되돌리지 못했습니다. 단말기 전원을 뽑았다 꽂아 주세요")
+                # 가끔 fastboot 화면에서 멈추므로, 그때는 한 번 더 켜 준다
+                self._until(lambda: mode_key()[0] in (ANDROID, BOOTED, FASTBOOT), 40)
+                return self._run(fb("reboot")) == 0 if mode_key()[0] == FASTBOOT else True
             self.log("t", "지금은 되돌릴 작업이 없습니다."); return False
-        return self._job(go)
+        return self._job(go, doing="단말기를 평소대로 다시 켜는 중")
 
     def request_cancel(self):
         """중단 신호. 우리 스크립트는 전송 도중 끊지 않고 전송 사이에서 스스로 멈춘다."""
         self.stop.set()
         with open(self.stop_file, "w"): pass
         p = self.proc_box.get("p")
-        if p and p.args[0] in (CFG["adb"], CFG["fastboot"]):
+        if p and p.args[0] in (CFG["adb"], CFG["fastboot"], BUILDER):
             try: p.terminate()
             except OSError: pass
         self.log("y", "중단을 요청했습니다. 안전한 지점에서 멈춥니다…")

@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import os
 import struct
+import time
 import uuid
 import zlib
 from pathlib import Path
@@ -113,6 +114,21 @@ def disk_guid(raw: bytes) -> str:
     return str(uuid.UUID(bytes_le=raw))
 
 
+def read_product(dev, util, tries=10, wait=0.3):
+    """장치 이름을 읽는다. 작업 모드로 막 들어온 직후에는 첫 읽기가 실패할 수 있다.
+    언어 번호를 생략하면 pyusb 가 첫 실패를 '이름 없음'으로 기억해 다시 읽어도 계속 실패하므로 꼭 넘긴다."""
+    for k in range(tries):
+        try:
+            name = util.get_string(dev, dev.iProduct, 0x0409) if dev.iProduct else ""
+            if name:
+                return name
+        except Exception:
+            pass
+        if k + 1 < tries:
+            time.sleep(wait)
+    return ""
+
+
 class RockUsbDevice:
     """USB 모듈은 실제 기기 객체를 만들 때에만 불러온다."""
 
@@ -140,10 +156,7 @@ class RockUsbDevice:
             usb.util.claim_interface(self.dev, interface.bInterfaceNumber)
         except Exception:
             pass
-        try:
-            self.product = usb.util.get_string(self.dev, self.dev.iProduct) if self.dev.iProduct else ""
-        except Exception:
-            self.product = ""
+        self.product = read_product(self.dev, usb.util)
         self.tag = 0
 
     def _cbw(self, operation, lba, count, flags):

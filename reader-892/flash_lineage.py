@@ -8,6 +8,7 @@ import os
 import re
 import struct
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -253,14 +254,26 @@ def _compare_step(device, step: Step, full=False):
                 raise ValueError(f"최종 확인 불일치: {step.name}, LBA {step.start + offset}")
 
 
+def _counted(chunks, done, total):
+    """기록할 조각을 그대로 넘기면서 전체 진행률만 알린다."""
+    shown = time.monotonic()
+    for block in chunks:
+        yield block
+        done += len(block) // SECTOR
+        if time.monotonic() - shown >= 1:
+            shown = time.monotonic(); print(f"{min(99.0, done * 100 / total):5.1f}%  기록 중", flush=True)
+
+
 def execute_plan(device, plan):
+    done, total = 0, sum(step.count for step in plan)
     device.allowed = [(step.start, step.start + step.count) for step in plan]
     try:
         for step in plan:
             guard(step.start, step.count, device.allowed)
             if step.expected_hash and stream_hash(step.source) != step.expected_hash:
                 raise ValueError(f"기록 전 {step.name} SHA256이 달라졌습니다")
-            write_verify(device, step.name, step.start, step.count, step_chunks(step), step.expected_hash)
+            write_verify(device, step.name, step.start, step.count, _counted(step_chunks(step), done, total), step.expected_hash)
+            done += step.count
             print(f"[완료] {step.name}", flush=True)
         for step in plan:
             _compare_step(device, step, full=step.name != "super")

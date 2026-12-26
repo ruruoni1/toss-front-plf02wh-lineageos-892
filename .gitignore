@@ -22,3 +22,6 @@ build_exe.log
 
 # 타인 저작물(원문) — 저장소 제외, 링크로 대체
 reference-2026-12-21/luftaquila-plf-os-guide.md
+
+# 업데이트 서명 키 (절대 공개 금지)
+*.pem

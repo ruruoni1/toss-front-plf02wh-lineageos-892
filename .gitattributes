@@ -1,2 +1,4 @@
 *.patch -text
 *.bat text eol=crlf
+reader-892/features/helper.* text eol=lf
+reader-892/features/*.apk binary

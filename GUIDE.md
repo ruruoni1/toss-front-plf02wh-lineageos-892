@@ -4,8 +4,8 @@
 직접 **구글 플레이스토어가 포함된 LineageOS 23.2**를 설치하도록 단계별로 안내합니다.
 
 > 💡 **더 쉬운 길이 있습니다.** 명령어가 부담되면 [README](README.md)의 **설치 도우미 프로그램**을 쓰세요.
-> 버튼만 눌러 백업·설치·되돌리기를 할 수 있습니다. 이 가이드는 **프로그램 없이 손으로 하거나,
-> 프로그램이 요구하는 재료(writer 로더·설치 이미지)를 만들 때** 보는 상세 매뉴얼입니다.
+> 버튼만 눌러 백업·설치·되돌리기를 할 수 있습니다. v1.3부터는 드라이버, 로더, 설치 이미지까지 프로그램이 준비합니다. 이 가이드는
+> **프로그램 없이 손으로 할 때** 보는 상세 매뉴얼입니다.
 
 ## 이 가이드가 맞는지 먼저 확인하세요
 
@@ -130,6 +130,8 @@ fastboot devices  # 뭔가 나오면 → fastboot 모드(18d1:d00d)
 adb shell reboot loader      # 기기가 2207:330c (로더)로 전환
 ```
 `2207:330C`가 보이면 **Zadig**를 실행 → 목록에서 그 장치를 골라 → 드라이버를 **WinUSB**로 **Replace** 하세요.
+**이름은 PC마다 다르게 나오니 이름을 믿지 말고, USB ID가 `2207 330C`인지 꼭 확인하세요.** 다른 장치를 바꾸면 마우스나 키보드가 멈출 수 있습니다.
+fastboot 상태(`18D1 D00D`)도 같은 방법으로 한 번 바꿉니다.
 끝나면 기기 전원을 뺐다 꽂아 평소 상태로 돌아옵니다.
 
 **안 되면:** 로더가 안 보이면 `adb devices`로 먼저 `device`인지 확인하세요. Zadig는 **로더/ fastboot 상태에서만** 바꾸세요(부팅 중에 바꾸면 끊깁니다).
@@ -191,11 +193,23 @@ $env:PLF_HOME = "C:\plf\tf-work"
 cargo run --release --example offline_build
 #  → C:\plf\tf-work\output\lineageos-23.2-...\ 생성 (아직 기기엔 안 씀)
 ```
-설치 도우미 프로그램을 쓴다면 이 `lineageos-23.2-...` 폴더를 exe 옆에 복사하거나, 프로그램에서 폴더를 고르세요.
+직접 만든 `lineageos-23.2-...` 폴더를 설치 도우미에서 쓰려면 exe 옆에 복사하거나, 프로그램에서 폴더를 고르세요.
 도구는 같은 백업으로 만든 이전 이미지 폴더를 자동으로 지웁니다. 남기고 싶으면 먼저 다른 곳에 복사하세요.
 
 **왜 되나(요약):** vbmeta를 dm-verity 끈 채 당신 PC에서 만든 키로 서명하고, 설치 때 `security`를 비우면
 U-Boot가 "잠금 상태를 못 읽어 unlocked로 간주" → 당신 서명 이미지를 받아들입니다. 구글 포함판이 커서 super를 3.75GiB로 늘리느라 GPT를 1회 바꿉니다(원본 GPT는 백업에 있음).
+
+---
+
+### 이미지 제작 도구 빌드
+
+설치 도우미를 소스로 실행하거나 exe로 직접 만들 때만 필요합니다. 위에서 패치한 tf-fw-tool 폴더에서:
+```powershell
+$env:RUSTFLAGS = "-C target-feature=+crt-static"
+cargo build --release --example offline_build
+Copy-Item target\release\examples\offline_build.exe C:\plf\repo\tools\
+```
+기본 설정으로 빌드하면 exe 안에 PC의 사용자 폴더 경로가 남을 수 있습니다. 다른 사람에게 줄 때는 `--remap-path-prefix`로 지우세요.
 
 ---
 
@@ -245,6 +259,26 @@ python reader-892\device_reset.py     # 또는 그냥 전원을 뽑았다 꽂기
 
 **설치 확인(선택):** 설정 → 휴대전화 정보 → 빌드번호 7번 탭 → 개발자 옵션 → USB 디버깅 ON → PC에서
 `adb shell getprop ro.lineage.version` 이 `23.2-...-GSI`, `adb shell getprop sys.boot_completed` 가 `1`이면 완료입니다.
+
+---
+
+## 7단계 · 추가 기능 넣기·빼기 (선택) ▶️[스크립트]
+
+옆면 불빛과 소리 크기 메뉴 같은 [추가 기능](README.md#추가-기능)을 넣습니다. 앱과 저장된 내용은 지워지지 않습니다.
+설치 도우미를 쓴다면 작업 모드에서 **기능 넣기·빼기**를 누르면 됩니다. 명령으로 하려면:
+
+```powershell
+# writer 로더로: 설정에서 USB 디버깅을 켜고 adb shell reboot bootloader → enter_writer_rawboot.py
+python reader-892\flash_features.py --image-dir $img --features led,volume,quiet,fast --check   # 점검만 (안 씀)
+$env:PLF_CONFIRM = "FEATURES"
+python reader-892\flash_features.py --image-dir $img --features led,volume,quiet,fast
+Remove-Item Env:PLF_CONFIRM
+python reader-892\device_reset.py
+```
+
+- `led` 옆면 불빛 · `volume` 소리 크기 · `quiet` 지직거림 줄이기 · `fast` 화면 전환 빠르게
+- **켜 둘 것만** 적습니다. 적지 않은 기능은 빠지고, `--features ""`는 모두 뺍니다.
+- `$img`는 설치할 때 쓴 이미지 폴더입니다. 다른 판이 설치된 기기는 기록하지 않고 멈춥니다.
 
 ---
 

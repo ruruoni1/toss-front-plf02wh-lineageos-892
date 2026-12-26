@@ -26,20 +26,11 @@ KNOWN = {
 
 def _pnp_ids():
     """윈도우 장치목록에서 2207/18d1 (VID,PID)들을 읽는다(드라이버 종류와 무관). 윈도우 전용."""
-    import subprocess, re
     try:
-        out = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
-             "Where-Object { $_.InstanceId -match 'VID_(2207|18D1)' } | "
-             "ForEach-Object { $_.InstanceId }"],
-            capture_output=True, text=True, timeout=10).stdout
+        import usb_driver
+        return usb_driver.present()
     except Exception:
         return []
-    ids = []
-    for m in re.finditer(r"VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})", out):
-        ids.append((int(m.group(1), 16), int(m.group(2), 16)))
-    return ids
 
 def detect():
     be = libusb_package.get_libusb1_backend()

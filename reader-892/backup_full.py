@@ -73,7 +73,7 @@ if "--require-stock" in sys.argv[2:]:
     check_stock()
 
 h = hashlib.sha256()
-lba = 0; t0 = time.time()
+lba = 0; t0 = shown = time.time()
 stop_file = os.environ.get("PLF_STOP_FILE")
 if os.path.exists(out):
     sys.exit("[중단] 같은 이름의 파일이 이미 있어 덮어쓰지 않습니다: %s" % out)
@@ -84,7 +84,8 @@ with open(out, 'xb') as f:
         n = min(CHUNK, TOTAL - lba)
         d = read_retry(lba, n)
         f.write(d); h.update(d); lba += n
-        if lba % (CHUNK * 50) == 0 or lba >= TOTAL:
+        if time.time() - shown >= 1 or lba >= TOTAL:      # 화면의 진행률이 멈춘 것처럼 보이지 않게 1초마다
+            shown = time.time()
             el = time.time() - t0
             sp = lba * 512 / 1024**2 / el if el else 0
             eta = (TOTAL - lba) * 512 / 1024**2 / sp if sp else 0

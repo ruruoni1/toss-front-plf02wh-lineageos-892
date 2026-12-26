@@ -21,6 +21,7 @@ class EngineTests(unittest.TestCase):
         self.root = self.tmp.name
         p = patch.dict(E.CFG, {"backup_dir": os.path.join(self.root, "backup"), "install_out": ""})
         p.start(); self.addCleanup(p.stop)
+        q = patch.object(E, "image_ready", lambda: True); q.start(); self.addCleanup(q.stop)
         self.logs = []
         self.c = E.Controller(lambda t, m: self.logs.append(m))
         self.runs = []
@@ -74,9 +75,42 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(self.c.flags["backup_done"])
         self.assertEqual(os.listdir(E.CFG["backup_dir"]), [])
 
+    def scripts(self):
+        return [next((os.path.basename(x) for x in c if x.endswith(".py")), "") for c, _ in self.runs]
+
+    def test_install_adds_chosen_features_after_os(self):
+        for chosen, want in (((), ["flash_lineage.py", "device_reset.py"]),
+                             (("led", "fast"), ["flash_lineage.py", "flash_features.py", "device_reset.py"])):
+            self.runs.clear(); self.c.flags["features"] = chosen
+            with patch.object(self.c, "_run", self.fake_run()): self.assertTrue(self.c.install_flash())
+            self.assertEqual(self.scripts(), want); self.assertTrue(self.c.flags["installed"])
+        cmd, env = self.runs[1]
+        self.assertEqual(cmd[cmd.index("--features") + 1], "led,fast"); self.assertEqual(env, {"PLF_CONFIRM": "FEATURES"})
+
+    def test_feature_failure_keeps_os_and_boots(self):
+        self.c.flags["features"] = ("led",)
+        def run(cmd, env=None): self.runs.append((cmd, env)); return int(any("flash_features" in x for x in cmd))
+        with patch.object(self.c, "_run", run): self.assertTrue(self.c.install_flash())
+        self.assertEqual(self.scripts()[-1], "device_reset.py"); self.assertTrue(any("기능을 넣지 못했습니다" in m for m in self.logs))
+
+    def test_reads_installed_features(self):
+        for line, want in (("[들어 있는 기능] led,fast", ("led", "fast")), ("[들어 있는 기능] 없음", ()), ("[들어 있는 기능] 모름", None), ("다른 글", False)):
+            def run(cmd, env, log, box): self.assertIn("--check", cmd); self.assertNotIn("PLF_CONFIRM", env); log("g", line); return 0
+            with patch.object(E, "run_stream", run): self.assertEqual(self.c.features_read(), want)
+        with patch.object(E, "run_stream", lambda *a: 1): self.assertIs(self.c.features_read(), False)
+
+    def test_change_features_only_never_touches_os(self):
+        with patch.object(self.c, "_run", self.fake_run()):
+            self.assertTrue(self.c.features_check(("volume",))); self.assertTrue(self.c.features_flash(()))
+        self.assertEqual(self.scripts(), ["flash_features.py", "flash_features.py", "device_reset.py"])
+        self.assertIn("--check", self.runs[0][0]); self.assertEqual(self.runs[1][0][-1], "")
+        self.assertTrue(self.c.flags["featured"]); self.assertEqual(E.derive(E.BOOTED, self.c.flags)["lab"], "기능을 바꿨습니다")
+        with patch.object(self.c, "_run", self.fake_run(result=1)): self.assertFalse(self.c.features_flash(("led",)))
+        self.assertFalse(self.c.flags["featured"])
+
     def test_one_job_at_a_time_and_recovers_from_exception(self):
         inner = []
-        self.assertTrue(self.c._job(lambda: inner.append(self.c.raw_boot()) or True))
+        self.assertTrue(self.c._job(lambda: inner.append(self.c.connect()) or True))
         self.assertEqual(inner, [False])
         def boom(): raise RuntimeError("x")
         self.assertFalse(self.c._job(boom, "flashing"))
@@ -118,9 +152,12 @@ class EngineTests(unittest.TestCase):
         f = dict(self.c.flags)
         self.assertEqual(E.derive(E.LOADER, f)["btn"][1], "backup")
         f["backup_done"] = True
-        self.assertEqual(E.derive(E.LOADER, f)["btn"][1], "pick_image")
+        d = E.derive(E.LOADER, f); self.assertEqual((d["btn"][1], d["btn2"][1]), ("build", "pick_image"))
+        self.assertEqual(E.derive(E.LOADER, dict(f, writer_up=False))["btn"][1], "connect")   # 순정 로더로는 백업·설치하지 않는다
         E.CFG["install_out"] = "IMG"
-        self.assertEqual(E.derive(E.LOADER, f)["btn"][1], "install")
+        self.assertEqual(E.derive(E.LOADER, f)["btn"][1], "features_ok")
+        for chosen in ((), ("led",)):
+            self.assertEqual(E.derive(E.LOADER, dict(f, features=chosen))["btn"][1], "install")
 
 
 if __name__ == "__main__":

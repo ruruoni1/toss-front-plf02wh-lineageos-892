@@ -11,17 +11,42 @@
 ![설치 도우미 화면](docs/app-screenshot.png)
 
 - 기기 USB 모드를 **실시간 감지**해, 지금 눌러야 할 버튼만 켜 줍니다(실수 방지).
-- **① 작업 모드 → ② 순정 백업(해시 검증) → ③ 설치(점검 후) → 첫 부팅** 순서를 자동 안내.
-- 사람이 하는 건 **전원 뽑았다 꽂기**뿐 — "지금 뽑으세요/꽂으세요"까지 안내하고 재연결을 자동 감지합니다.
+- **v1.3부터 파일을 따로 준비하지 않습니다.** 구글 연결 도구와 OS 파일은 프로그램이 공식 주소에서 받고, 임시 로더와 설치 파일은 내 단말기에서 읽어 만듭니다.
+- **USB 드라이버도 프로그램이 준비합니다.** Zadig 없이 윈도우에 들어 있는 마이크로소프트 WinUSB 드라이버를 토스 단말기 한 대에만 지정합니다.
+- **v1.3부터 자동으로 업데이트합니다.** 켤 때 이 저장소의 릴리스에 새 판이 있으면 받아서 바꾸고 다시 열립니다. 만든 사람의 서명이 맞는 파일만 쓰고, 작업을 시작한 뒤에는 바꾸지 않습니다. 받는 동안 "이번에는 그냥 쓰기"로 건너뛸 수 있습니다.
+- **준비물 받기 → 단말기 연결 → 순정 백업(해시 검증) → 기능 선택 → 설치(점검 후) → 첫 부팅** 순서를 자동 안내.
+- 직접 하는 일은 USB 디버깅 켜기, 윈도우 허용 창에서 "예" 누르기, 안내가 나올 때 전원 뽑았다 꽂기입니다. 오래 걸리는 일은 진행률과 남은 시간을 보여 줍니다.
 - **취소 / ↩ 정상으로 되돌리기** 버튼으로 작업 모드에서 빠져나오고, **🆘 비상 복구** 로 순정 백업을 되돌려 씁니다.
+- **[추가 기능](#추가-기능)을 골라 넣을 수 있습니다.** 이미 설치한 기기에도 OS를 다시 설치하지 않고 넣거나 뺄 수 있습니다.
 - **v1.1부터 구글 포함판을 설치합니다.** v1.0용으로 만든 이미지(구글 없는 판)는 설치되지 않으니 새로 만들어야 합니다.
 
 실행 방법은 두 가지입니다.
 
 - **파이썬 없이(권장)** — [릴리스](../../releases)의 `PLF02WH-Installer` 압축을 풀고 `PLF02WH-Installer.exe` 더블클릭.
-- **소스로 실행** — `pip install PySide6-Essentials pyusb libusb_package` 뒤 `python reader-892/installer_app_qt.py` (또는 `reader-892/설치도우미-실행.bat`).
+- **소스로 실행** — `pip install PySide6-Essentials pyusb libusb_package` 뒤 `python reader-892/installer_app_qt.py` (또는 `reader-892/설치도우미-실행.bat`). 이미지 제작 도구 `tools/offline_build.exe`는 [GUIDE.md](GUIDE.md#이미지-제작-도구-빌드)대로 먼저 빌드하세요.
 
-> 프로그램도 순정 writer 로더와 설치 이미지(GSI 빌드 결과)는 **각자 기기에서 만들어** exe 옆에 두어야 합니다(배포본·저장소에 미포함). 만드는 법은 아래 [GUIDE.md](GUIDE.md)에 있습니다.
+> 필요한 것: Windows 10/11 64비트, 인터넷, USB 케이블, **PC 빈 공간 47GB**. 순정 펌웨어에서 나온 파일은 배포본에 없으며, 프로그램이 만든 `backup`, `work`, `reader-892-writer.uImage`는 다른 사람에게 주지 마세요.
+
+## 추가 기능
+
+볼륨 버튼이 없고 옆면 LED를 쓸 방법이 없던 점을 메우는 선택 기능입니다. 고르지 않으면 LineageOS만 그대로 설치됩니다.
+
+| 기능 | 내용 |
+|---|---|
+| 옆면 불빛 조절 | 단말기 설정에 메뉴 추가. 색(초록·빨강·노랑), 밝기, 깜빡임, 밤에 끄기, 빠른 설정 버튼 |
+| 소리 크기 조절 | 단말기 설정에 메뉴 추가. 미디어·알림·알람, 빠른 설정 버튼 |
+| 터치할 때 지직거림 줄이기 | 터치음을 꺼서 스피커 잡음을 막음 |
+| 화면 전환 빠르게 | 화면이 바뀌는 움직임을 절반으로 줄임 |
+
+![단말기 설정에 추가된 화면](docs/device-features.png)
+
+이미 LineageOS(구글 포함판)를 설치한 기기는 작업 모드에서 **기능 넣기·빼기**를 누르세요. 지금 들어 있는 기능을 읽어 보여 주고, 하나씩 따로 넣거나 뺄 수 있습니다. 앱과 저장된 내용은 그대로 남습니다.
+
+![기능 넣기·빼기 화면](docs/app-features.png)
+
+- **바꾸는 곳:** system 안의 쓰지 않는 파일 세 개(원격 접속용 `phh-remotectl` 두 개, 퀄컴 통신칩용 `QcRilAm.apk`)의 자리와 그 파일 정보뿐입니다. 기능을 모두 빼면 `QcRilAm.apk`는 원래 내용으로 돌아갑니다.
+- **시험:** 실제 기기에서 기능 조합 16가지를 모두 기록하고 부팅해 메뉴와 설정값을 확인했습니다.
+- 불빛과 소리 기능을 둘 다 빼면 골라 둔 불빛 색과 밝기는 지워집니다.
 
 ## 결과
 
@@ -52,7 +77,7 @@
 ## 👉 따라 하려면
 
 - **설치 도우미 프로그램** (위 참고) — 가장 쉬움. 버튼만 누르면 됩니다.
-- **[GUIDE.md — 설치 상세 가이드](GUIDE.md)** : 프로그램 없이 손으로 할 때의 단계별 명령·주의사항, writer 로더·설치 이미지 만드는 법.
+- **[GUIDE.md — 설치 상세 가이드](GUIDE.md)** : 프로그램 없이 손으로 할 때의 단계별 명령·주의사항.
 - **[tools/DOWNLOADS.md — 준비물 다운로드](tools/DOWNLOADS.md)** : 필요한 프로그램 공식 링크·체크섬.
 
 자세한 경과(조사·실험 전체)는 [작업기록](PLF02WH_892_개조_작업기록_2026-12-21.md)과
@@ -87,12 +112,19 @@ PLF02WH_892_플래시계획_*.md        설치 플래시 계획서
 reader-892/                       도구 모음 (파이썬)
   installer_app_qt.py             ★ 설치 도우미 프로그램 (Qt 화면)
   installer_engine.py             도우미 엔진 (모드 감지·작업 실행)
+  fetch.py                        연결 도구·OS 파일 받기 (이어받기, 해시 확인)
+  usb_driver.py                   토스 단말기에만 WinUSB 드라이버 지정
+  make_loader.py                  단말기의 순정 U-Boot 를 읽어 임시 로더 만들기
+  updater.py                      프로그램 자동 업데이트 (서명 확인)
+  make_release.py                 릴리스에 올릴 zip 과 서명 만들기 (만든 사람용)
   whatmode.py                     현재 USB 모드 확인
   build_writer.py                 쓰기가능 RAM 로더 빌드
   flash_lineage.py                ★ 구글 포함판 설치 · 순정 복구 + 되읽기 검증
+  flash_features.py               ★ 추가 기능 넣기 · 빼기
+  features/                       추가 기능 파일 (설정 앱, 불빛 도우미)
   plf_common.py                   USB 전송·파티션 표·쓰기 보호 공통 코드
   make_tool_backup.py             전체 백업 → tf-fw-tool 백업 폴더 변환
-  test_flash.py · test_engine.py  기기 없이 돌리는 자동 검사
+  test_flash.py · test_engine.py · test_features.py · test_prepare.py · test_update.py  기기 없이 돌리는 자동 검사
   stage2b_flash.py                (기록용) 처음 성공한 구글 없는 판 설치 스크립트
   backup_full.py                  순정 eMMC 전체 백업
   enter_writer_rawboot.py         fastboot → writer 로더 적재
@@ -100,7 +132,9 @@ reader-892/                       도구 모음 (파이썬)
   stage2a_vbmeta_security.py      자가서명 vbmeta + security=0 지속성 테스트
   build_exe.bat / 설치도우미-실행.bat   exe 빌드 / 실행기
 tools/tf-fw-tool-gapps.patch      tf-fw-tool이 구글 포함판을 쓰게 하는 패치
-docs/app-screenshot.png           설치 도우미 화면
+tools/THIRD_PARTY.txt             이미지 제작 도구에 든 공개 소프트웨어와 사용 조건
+desk-app/os-features/app/         추가 기능 설정 앱의 소스 (자바)
+docs/                             화면 그림
 evidence-2026-12-21/              RKDevTool 등 과정 스크린샷
 ```
 
