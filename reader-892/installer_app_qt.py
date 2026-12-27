@@ -73,6 +73,41 @@ PLAIN = "background:transparent; border:0; padding:0; color:#47525f; font-size:1
 LOGCOL = {"t": "#cdd7e6", "g": "#86efac", "y": "#fcd34d"}
 
 
+ASSETS = os.path.join(E.SCRIPT_DIR, "features")
+
+
+def picture(name, height):
+    p = QtWidgets.QLabel(); p.setStyleSheet("background:transparent;border:0;"); pix = QtGui.QPixmap(os.path.join(ASSETS, name))
+    if not pix.isNull(): pix = pix.scaledToHeight(height * 2, Qt.TransformationMode.SmoothTransformation); pix.setDevicePixelRatio(2); p.setPixmap(pix)
+    return p
+
+
+def words(title, note, color="#1b2330", soft="#55606d", size=13):
+    v = QtWidgets.QVBoxLayout(); v.setSpacing(1)
+    for text, css in ((title, "color:%s;font-size:%dpx;font-weight:700;" % (color, size)), (note, "color:%s;font-size:12px;" % soft)):
+        l = QtWidgets.QLabel(text); l.setWordWrap(True); l.setStyleSheet(css + "background:transparent;border:0;"); v.addWidget(l)
+    return v
+
+
+class ScreenNote(QtWidgets.QFrame):
+    """켜질 때 어떤 화면이 나오는지 설치 전에 알린다."""
+    def __init__(self):
+        super().__init__(); self.setObjectName("snote"); self.setStyleSheet("#snote{background:#f7f9fc;border:1px solid #dbe1ea;border-radius:11px;}")
+        h = QtWidgets.QHBoxLayout(self); h.setContentsMargins(14, 7, 14, 7); h.setSpacing(13); h.addWidget(picture("splash.png", 48))
+        h.addLayout(words("켜질 때 유튜브 고버스TV 화면이 나옵니다", "이 프로그램을 만든 채널입니다. 바꾸고 싶으면 유튜브나 쓰레드(@goverse82)로 문의하세요"), 1)
+
+
+class Channel(QtWidgets.QFrame):
+    """설치가 끝난 화면의 채널 안내."""
+    def __init__(self):
+        super().__init__(); self.setObjectName("chan"); self.setStyleSheet("#chan{background:#101820;border-radius:12px;}")
+        h = QtWidgets.QHBoxLayout(self); h.setContentsMargins(16, 11, 14, 11); h.setSpacing(14); h.addWidget(picture("channel.png", 54))
+        h.addLayout(words("이 프로그램은 유튜브 고버스TV가 만들었습니다", "새 기능과 개조 소식, 문의는 채널에서", "#ffffff", "#a9bbc8", 15), 1)
+        self.go = QtWidgets.QPushButton("▶  채널 보기"); self.go.setCursor(Qt.CursorShape.PointingHandCursor); self.go.setMinimumHeight(38)
+        self.go.setStyleSheet("QPushButton{background:#e60000;color:white;border:0;border-radius:9px;padding:0 16px;font-size:13px;font-weight:700;}QPushButton:hover{background:#c40000;}QPushButton:focus{border:2px solid white;}")
+        self.go.clicked.connect(lambda: QtGui.QDesktopServices.openUrl(QtCore.QUrl(E.CHANNEL))); h.addWidget(self.go)
+
+
 class FeatureList(QtWidgets.QWidget):
     """기능 고르기. 줄 전체를 눌러 켜고 끈다."""
     def __init__(self, have=None):
@@ -269,7 +304,7 @@ class Installer(QtWidgets.QWidget):
         tb.addWidget(QtWidgets.QLabel("토스프론트 리니지OS 설치 도우미  ·  PLF02WH(892)", objectName="title"))
         tb.addStretch(1)
         self.pill = QtWidgets.QLabel("—", objectName="pill"); self.pill.setFixedHeight(24); tb.addWidget(self.pill); tb.addSpacing(6)
-        tb.addWidget(QtWidgets.QLabel(E.VERSION, objectName="ver"))
+        self.ver = QtWidgets.QLabel(E.VERSION, objectName="ver"); self.ver.installEventFilter(self); self._taps = []; tb.addWidget(self.ver)
         cv.addWidget(tbar)
 
         # 본문
@@ -328,10 +363,12 @@ class Installer(QtWidgets.QWidget):
                                   "QPushButton:hover{background:#e3e8f0;}")
         self.second.clicked.connect(lambda: self.do(self._second))
         self._second = None
-        self.feats = FeatureList(); mv.addWidget(self.feats)
+        self.feats = FeatureList(); mv.addWidget(self.feats); self.snote = ScreenNote(); mv.addWidget(self.snote)
         ar = QtWidgets.QHBoxLayout(); ar.setSpacing(10)
         ar.addWidget(self.action); ar.addWidget(self.second); ar.addStretch(1)
         mv.addLayout(ar)
+
+        self.channel = Channel(); mv.addWidget(self.channel)
 
         # 진행바
         self.bar = Bar(12); self.bar.setVisible(False); mv.addWidget(self.bar)
@@ -450,7 +487,7 @@ class Installer(QtWidgets.QWidget):
         self.bar.pct = self.ctrl.flags["pct"]; self.bar.setVisible(d["kind"] == "progress" and not d.get("cards"))
         busy = self.ctrl.flags["busy"]
         choose = d["kind"] == "choose"
-        self.feats.setVisible(choose)
+        self.feats.setVisible(choose); self.snote.setVisible(choose and self.ctrl.screen() == "goverse"); self.channel.setVisible(d["step"] == "firstboot" and d["kind"] == "ok")
         self._second = d["btn2"][1] if d.get("btn2") and not busy else None
         self.second.setVisible(bool(self._second)); self.second.setText(d["btn2"][0] if self._second else "")
         if d["btn"]:
@@ -475,9 +512,43 @@ class Installer(QtWidgets.QWidget):
         if self.isMinimized(): self.showNormal()
         self.raise_(); self.activateWindow()
 
+    def eventFilter(self, obj, ev):
+        if obj is self.ver and ev.type() in (QtCore.QEvent.Type.MouseButtonPress, QtCore.QEvent.Type.MouseButtonDblClick):
+            now = time.monotonic(); self._taps = [t for t in self._taps if now - t < 3] + [now]
+            if len(self._taps) >= 5: self._taps = []; QTimer.singleShot(0, self.on_screen)
+        return super().eventFilter(obj, ev)
+
+    def screen_dialog(self):
+        """켜질 때 나오는 화면 고르기."""
+        dlg = QtWidgets.QDialog(self); dlg.setWindowTitle("켜질 때 나오는 화면"); dlg.setStyleSheet("QDialog{background:white;}"); v = QtWidgets.QVBoxLayout(dlg); v.setContentsMargins(22, 20, 22, 18); v.setSpacing(14)
+        v.addLayout(words("켜질 때 나오는 화면", "어느 쪽을 골라도 단말기 기능은 같습니다. 고른 화면은 설치할 때나 '기능 넣기·빼기'를 할 때 들어갑니다.", size=17))
+        row = QtWidgets.QHBoxLayout(); row.setSpacing(12); v.addLayout(row); dlg.pick = {}; group = QtWidgets.QButtonGroup(dlg)
+        for key, note in (("goverse", "기본으로 들어갑니다"), ("original", "토스 로고가 나온 뒤\n리니지OS 화면이 나옵니다")):
+            b = QtWidgets.QPushButton(); b.setCheckable(True); b.setMinimumSize(225, 300); b.setCursor(Qt.CursorShape.PointingHandCursor); b.setAccessibleName(E.SCREENS[key]); group.addButton(b); dlg.pick[key] = b
+            b.setStyleSheet("QPushButton{background:white;border:2px solid #dbe1ea;border-radius:13px;}QPushButton:checked{background:#f3f7ff;border-color:#2f6bff;}QPushButton:focus{border-color:#1f4fd0;}")
+            bv = QtWidgets.QVBoxLayout(b); bv.setContentsMargins(12, 14, 12, 12); p = picture("splash.png", 190) if key == "goverse" else QtWidgets.QLabel("토스 로고")
+            if key == "original": p.setFixedSize(119, 190); p.setStyleSheet("background:white;border:1px solid #cfd6e0;border-radius:6px;color:#6b7684;font-size:15px;font-weight:700;")
+            p.setAlignment(Qt.AlignmentFlag.AlignCenter); bv.addWidget(p, 0, Qt.AlignmentFlag.AlignHCenter); t = QtWidgets.QLabel(E.SCREENS[key] + "\n" + note); t.setAlignment(Qt.AlignmentFlag.AlignCenter); t.setStyleSheet("color:#1b2330;font-size:12px;background:transparent;border:0;"); bv.addWidget(t)
+            for w in (p, t): w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            row.addWidget(b)
+        dlg.pick[self.ctrl.screen()].setChecked(True)
+        box = QtWidgets.QDialogButtonBox(); box.addButton("이걸로 하기", QtWidgets.QDialogButtonBox.ButtonRole.AcceptRole); box.addButton("취소", QtWidgets.QDialogButtonBox.ButtonRole.RejectRole)
+        box.accepted.connect(dlg.accept); box.rejected.connect(dlg.reject); v.addWidget(box); return dlg
+
+    def on_screen(self):
+        if self.ctrl.flags["busy"]: self._warn("작업이 끝난 뒤에 바꿀 수 있습니다"); return
+        dlg = self.screen_dialog()
+        if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted: return
+        self.ctrl.flags["screen"] = next(k for k, b in dlg.pick.items() if b.isChecked()); self._log_line("g", "켜질 때 나오는 화면: %s — 설치할 때나 '기능 넣기·빼기'를 할 때 들어갑니다" % E.SCREENS[self.ctrl.flags["screen"]])
+
     # ---------- 동작 ----------
     def _ask(self, title, msg):
-        return QtWidgets.QMessageBox.question(self, title, msg) == QtWidgets.QMessageBox.StandardButton.Yes
+        return self._ask_box(title, msg).exec() == QtWidgets.QMessageBox.StandardButton.Yes
+
+    def _ask_box(self, title, msg):
+        S = QtWidgets.QMessageBox.StandardButton
+        box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Question, title, msg, S.Yes | S.No, self)
+        box.button(S.Yes).setText("예"); box.button(S.No).setText("아니요"); box.setDefaultButton(S.No); return box
 
     def on_action(self): self.do(self._action)
 
@@ -486,7 +557,7 @@ class Installer(QtWidgets.QWidget):
         f = self.ctrl.flags; f["problem"] = ""
         simple = {"finish": self.close, "prep_next": self._prep_next, "fetch_start": self._fetch_start, "fetch_pause": self.ctrl.fetch.pause,
                   "pick_gsi": self.pick_gsi, "update_skip": lambda: self.ctrl.flags["update"].skip(), "pick_image": self.pick_image, "features_ok": lambda: self._set_features(self.feats.chosen()),
-                  "features_none": lambda: self._set_features(()), "features_again": lambda: self._set_features(None)}
+                  "features_none": lambda: self._set_features(()), "features_again": lambda: self._set_features(None), "change": self.on_change, "reinstall": self.on_reinstall}
         if a in simple: simple[a](); return
         fn = {"install": self._install_worker, "continue_boot": self.ctrl.continue_boot, "connect": self.ctrl.connect,
               "backup": self.ctrl.backup, "build": self.ctrl.build}[a]
@@ -524,7 +595,7 @@ class Installer(QtWidgets.QWidget):
         if not d: return
         st = E.image_status(d)
         if st == "ok":
-            E.CFG["install_out"] = os.path.abspath(d); self._log_line("g", "[OK] 설치 이미지: " + d)
+            E.CFG["install_out"] = os.path.abspath(d); self.ctrl.flags["os"] = self.ctrl.flags["os"] or None; self._log_line("g", "[OK] 설치 이미지: " + d)
         else:
             self._warn("구글 없는 이전 판입니다. 새로 만들어 주세요" if st == "old" else "설치 이미지 폴더가 아닙니다: " + d)
 
@@ -541,6 +612,10 @@ class Installer(QtWidgets.QWidget):
             if not E.CFG["install_out"]: return
         threading.Thread(target=self._read_worker, daemon=True).start()
 
+    def on_reinstall(self):
+        if self._ask("처음부터 다시 설치", "리니지OS를 처음부터 다시 설치하면\n단말기 안의 앱·사진·설정이 모두 지워집니다.\n\n기능이나 켜지는 화면만 바꾸려면 '아니요'를 누르고\n'기능 넣기·빼기'를 쓰세요.\n\n다시 설치하는 쪽으로 갈까요?"):
+            self.ctrl.flags["reinstall"] = True
+
     def _read_worker(self):
         have = self.ctrl.features_read()
         if have is False: self.logq.put(("y", "지금 상태를 읽지 못했습니다 — 기능을 바꾸지 않았습니다"))
@@ -554,6 +629,12 @@ class Installer(QtWidgets.QWidget):
                              + ("\n지금 들어 있는 기능을 알아보지 못했습니다. 켜 둘 기능을 골라 주세요." if have is None else ""))
         t.setWordWrap(True); t.setStyleSheet("color:#1b2330;font-size:13px;background:transparent;"); v.addWidget(t)
         dlg.feats = f = FeatureList(have or ()); v.addWidget(f)
+        want, now_screen = self.ctrl.flags["screen"], self.ctrl.flags["screen_now"]; dlg.add = None      # 켜지는 화면: 따로 골랐으면 그대로 따르고, 아니면 아직 없는 단말기에만 권한다
+        if now_screen and not want and now_screen != "고버스TV":
+            name = "  켜질 때 유튜브 고버스TV 화면도 넣기"; dlg.add = QtWidgets.QPushButton("☐" + name); dlg.add.setCheckable(True); dlg.add.setCursor(Qt.CursorShape.PointingHandCursor)
+            dlg.add.setStyleSheet("QPushButton{color:#1b2330;font-size:14px;font-weight:700;text-align:left;background:transparent;border:0;padding:5px 2px;font-family:'Malgun Gothic','Segoe UI Symbol';}QPushButton:checked{color:#1f4fd0;}QPushButton:focus{border-bottom:2px solid #2f6bff;}")
+            dlg.add.toggled.connect(lambda on: dlg.add.setText(("☑" if on else "☐") + name)); v.addWidget(dlg.add)
+        dlg.screen = lambda: ("goverse" if dlg.add and dlg.add.isChecked() else want if now_screen and want and now_screen != {"goverse": "고버스TV", "original": "원래 화면"}[want] else None)
         dlg.sum = QtWidgets.QLabel(); dlg.sum.setWordWrap(True); dlg.sum.setStyleSheet("color:#1f4fd0;font-size:13px;font-weight:700;background:transparent;"); v.addWidget(dlg.sum)
         row = QtWidgets.QHBoxLayout(); v.addLayout(row)
         def button(text, main=False):
@@ -565,32 +646,33 @@ class Installer(QtWidgets.QWidget):
         dlg.none.clicked.connect(lambda: [b.setChecked(False) for b in f.boxes.values()])
         cancel.clicked.connect(dlg.reject); dlg.go.clicked.connect(dlg.accept); dlg.go.setDefault(True)
         def update(*_):
-            now = f.chosen(); dlg.sum.setText(self.change_text(have, now)); dlg.none.setEnabled(bool(now)); dlg.go.setText("다시 넣기" if have and now == have else "다음")
-            dlg.go.setEnabled(have is None or now != have or bool(have))
-        for b in f.boxes.values(): b.toggled.connect(update)
+            now, scr = f.chosen(), dlg.screen(); dlg.sum.setText(self.change_text(have, now, scr)); dlg.none.setEnabled(bool(now)); dlg.go.setText("다시 넣기" if have and now == have and not scr else "다음")
+            dlg.go.setEnabled(bool(have is None or now != have or have or scr))
+        for b in [*f.boxes.values()] + ([dlg.add] if dlg.add else []): b.toggled.connect(update)
         update(); return dlg
 
     @staticmethod
-    def change_text(have, chosen):
-        if have is None: return "켜 둘 기능: " + E.feature_names(chosen)
+    def change_text(have, chosen, screen=None):
+        tail = ["켜질 때 나오는 화면: " + E.SCREENS[screen]] if screen else []
+        if have is None: return "\n".join(["켜 둘 기능: " + E.feature_names(chosen)] + tail)
         add, out = [k for k in chosen if k not in have], [k for k in have if k not in chosen]
         lines = (["넣을 기능: " + E.feature_names(add)] if add else []) + (["뺄 기능: " + E.feature_names(out)] if out else [])
-        return "\n".join(lines) or "바뀌는 기능이 없습니다."
+        return "\n".join(lines + tail) or "바뀌는 기능이 없습니다."
 
     def on_pick_features(self, have):
         dlg = self.change_dialog(have)
         if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted: self._log_line("t", "기능 넣기·빼기 취소됨"); return
-        threading.Thread(target=self._change_worker, args=(have, dlg.feats.chosen()), daemon=True).start()
+        threading.Thread(target=self._change_worker, args=(have, dlg.feats.chosen(), dlg.screen()), daemon=True).start()
 
-    def _change_worker(self, have, chosen):
-        if self.ctrl.features_check(chosen): self.sig_ask_features.emit((have, chosen))
+    def _change_worker(self, have, chosen, screen=None):
+        if self.ctrl.features_check(chosen): self.sig_ask_features.emit((have, chosen, screen))
         else: self.logq.put(("y", "점검 실패 — 기능을 바꾸지 않았습니다"))
 
     def on_ask_features(self, picked):
-        have, chosen = picked
+        have, chosen, screen = picked
         if self._ask("기능 넣기·빼기 확인", "점검을 통과했습니다.\n\n%s\n\n바꾼 뒤 켜 둘 기능: %s\n앱과 저장된 내용은 그대로 둡니다.\n\n시작할까요?"
-                     % (self.change_text(have, chosen), E.feature_names(chosen))):
-            threading.Thread(target=self.ctrl.features_flash, args=(chosen,), daemon=True).start()
+                     % (self.change_text(have, chosen, screen), E.feature_names(chosen))):
+            threading.Thread(target=self.ctrl.features_flash, args=(chosen, screen), daemon=True).start()
         else: self._log_line("t", "기능 넣기·빼기 취소됨")
 
     def _restore_worker(self):
@@ -616,7 +698,8 @@ class Installer(QtWidgets.QWidget):
     def on_ask_flash(self):
         if self._ask("설치 확인",
                      "점검을 통과했습니다.\n\n구글 플레이스토어가 포함된 LineageOS 23.2를 설치합니다.\n"
-                     "함께 넣을 기능: " + E.feature_names(self.ctrl.flags["features"] or ()) + "\n\n"
+                     "함께 넣을 기능: " + E.feature_names(self.ctrl.flags["features"] or ()) + "\n"
+                     "켜질 때 나오는 화면: " + E.SCREENS[self.ctrl.screen()] + "\n\n"
                      "기기 안의 앱·사진·설정은 모두 지워집니다.\n(이미 리니지OS를 쓰고 있어도 지워집니다)\n\n"
                      "설치를 시작할까요?"):
             threading.Thread(target=self.ctrl.install_flash, daemon=True).start()

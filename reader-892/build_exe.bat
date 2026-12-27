@@ -19,6 +19,7 @@ python -m PyInstaller --noconfirm --clean --windowed ^
   --add-data "%CD%\reader-892\backup_full.py;scripts" ^
   --add-data "%CD%\reader-892\flash_lineage.py;scripts" ^
   --add-data "%CD%\reader-892\flash_features.py;scripts" ^
+  --add-data "%CD%\reader-892\flash_screen.py;scripts" ^
   --add-data "%CD%\reader-892\features;scripts\features" ^
   --add-data "%CD%\reader-892\plf_common.py;scripts" ^
   --add-data "%CD%\reader-892\enter_writer_rawboot.py;scripts" ^

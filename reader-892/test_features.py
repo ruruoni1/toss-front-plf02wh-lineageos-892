@@ -75,7 +75,7 @@ class Image(unittest.TestCase):
         dev = Fake(); b = self.t.files[F.SH[0]][1]; dev.over[F.lba(b)] = b"#!old".ljust(4096, b"\0")
         self.assertEqual(F.describe(self.t, F.inspect(dev, self.t)), "다른 판의 기능"); self.go(dev, ALL)
         # 예전 판을 넣은 단말기도 무엇이 들어 있는지 알아보고, 하나만 뺄 수 있다
-        dev.over[F.lba(b)] = dev.read_lba(F.lba(b), 8).replace(b"v4", b"v3")
+        dev.over[F.lba(b)] = dev.read_lba(F.lba(b), 8).replace(b"v5", b"v3")
         self.assertEqual(F.describe(self.t, F.inspect(dev, self.t)), "다른 판의 기능"); self.assertEqual(F.current(self.t, F.inspect(dev, self.t)), ALL)
         self.go(dev, ("led", "quiet", "fast")); self.assertEqual(F.current(self.t, F.inspect(dev, self.t)), ("led", "quiet", "fast"))
         a = self.t.files[F.APK[0]][1]; dev.over[F.lba(a)] = b"?" * 4096; dev.over[F.lba(a + 5)] = b"?" * 4096

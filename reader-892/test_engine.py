@@ -22,6 +22,7 @@ class EngineTests(unittest.TestCase):
         p = patch.dict(E.CFG, {"backup_dir": os.path.join(self.root, "backup"), "install_out": ""})
         p.start(); self.addCleanup(p.stop)
         q = patch.object(E, "image_ready", lambda: True); q.start(); self.addCleanup(q.stop)
+        m = patch.object(E, "mode_key", lambda: (E.BOOTED, ("", ""))); m.start(); self.addCleanup(m.stop)      # 연결된 실제 단말기를 보지 않는다
         self.logs = []
         self.c = E.Controller(lambda t, m: self.logs.append(m))
         self.runs = []
@@ -79,8 +80,8 @@ class EngineTests(unittest.TestCase):
         return [next((os.path.basename(x) for x in c if x.endswith(".py")), "") for c, _ in self.runs]
 
     def test_install_adds_chosen_features_after_os(self):
-        for chosen, want in (((), ["flash_lineage.py", "device_reset.py"]),
-                             (("led", "fast"), ["flash_lineage.py", "flash_features.py", "device_reset.py"])):
+        for chosen, want in (((), ["flash_lineage.py", "flash_screen.py", "device_reset.py"]),
+                             (("led", "fast"), ["flash_lineage.py", "flash_features.py", "flash_screen.py", "device_reset.py"])):
             self.runs.clear(); self.c.flags["features"] = chosen
             with patch.object(self.c, "_run", self.fake_run()): self.assertTrue(self.c.install_flash())
             self.assertEqual(self.scripts(), want); self.assertTrue(self.c.flags["installed"])
@@ -92,6 +93,29 @@ class EngineTests(unittest.TestCase):
         def run(cmd, env=None): self.runs.append((cmd, env)); return int(any("flash_features" in x for x in cmd))
         with patch.object(self.c, "_run", run): self.assertTrue(self.c.install_flash())
         self.assertEqual(self.scripts()[-1], "device_reset.py"); self.assertTrue(any("기능을 넣지 못했습니다" in m for m in self.logs))
+
+    def test_screen_default_hidden_choice_and_failures(self):
+        with patch.object(self.c, "_run", self.fake_run()): self.assertTrue(self.c.install_flash())
+        cmd, env = self.runs[1]; self.assertEqual(cmd[cmd.index("--screen") + 1], "goverse"); self.assertEqual(env, {"PLF_CONFIRM": "SCREEN"})
+        self.runs.clear(); self.c.flags["screen"] = "original"           # 갓 설치한 OS에는 이미 원래 화면이 있다
+        with patch.object(self.c, "_run", self.fake_run()): self.assertTrue(self.c.install_flash())
+        self.assertEqual(self.scripts(), ["flash_lineage.py", "device_reset.py"]); self.c.flags["screen"] = None
+        for code, ok in ((1, True), (2, False)):                          # 1: 되돌려 놓음 → 켠다, 2: 끊김 → 다시 켜지 않는다
+            self.runs.clear()
+            def run(cmd, env=None): self.runs.append((cmd, env)); return code if any("flash_screen" in x for x in cmd) else 0
+            with patch.object(self.c, "_run", run): self.assertEqual(self.c.install_flash(), ok)
+            self.assertEqual(self.scripts()[-1] == "device_reset.py", ok); self.assertEqual(self.c.flags["installed"], ok)
+
+    def test_screen_changes_with_features_only_when_asked(self):
+        for screen in ("goverse", "original"):
+            self.runs.clear()
+            with patch.object(self.c, "_run", self.fake_run()): self.assertTrue(self.c.features_flash(("led",), screen))
+            self.assertEqual(self.scripts(), ["flash_features.py", "flash_screen.py", "device_reset.py"]); cmd = self.runs[1][0]; self.assertEqual(cmd[cmd.index("--screen") + 1], screen)
+
+    def test_install_check_survives_missing_screen(self):
+        def run(cmd, env=None): self.runs.append((cmd, env)); return int(any("flash_screen" in x for x in cmd))
+        with patch.object(self.c, "_run", run): self.assertTrue(self.c.install_check())
+        self.assertTrue(any("원래 화면으로 설치" in m for m in self.logs)); self.assertTrue(all("PLF_CONFIRM" not in (e or {}) for _, e in self.runs))
 
     def test_reads_installed_features(self):
         for line, want in (("[들어 있는 기능] led,fast", ("led", "fast")), ("[들어 있는 기능] 없음", ()), ("[들어 있는 기능] 모름", None), ("다른 글", False)):
@@ -107,6 +131,21 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(self.c.flags["featured"]); self.assertEqual(E.derive(E.BOOTED, self.c.flags)["lab"], "기능을 바꿨습니다")
         with patch.object(self.c, "_run", self.fake_run(result=1)): self.assertFalse(self.c.features_flash(("led",)))
         self.assertFalse(self.c.flags["featured"])
+
+    def test_continues_boot_once_when_stuck_in_fastboot(self):
+        for modes, result, sent, ok in (([E.LOADER, None, E.FASTBOOT], 0, 1, True), ([E.LOADER, None, E.ANDROID], 0, 0, True), ([None, E.FASTBOOT], 1, 1, False)):
+            for job in (lambda: self.c.features_flash(("led",), "original"), self.c.install_flash, self.c.recover):
+                left = list(modes); self.runs.clear(); self.logs.clear()
+                def run(cmd, env=None): self.runs.append((cmd, env)); return result if cmd == E.fb("reboot") else 0
+                with patch.object(self.c, "_run", run), patch.object(self.c.stop, "wait", lambda s: None), \
+                     patch.object(E, "mode_key", lambda: (left.pop(0) if len(left) > 1 else left[0], ("", ""))): self.assertTrue(job())
+                cmds = [c for c, _ in self.runs]; self.assertEqual(cmds.count(E.fb("reboot")), sent)
+                if sent: self.assertEqual(cmds[-1], E.fb("reboot"))
+                self.assertEqual(any("계속 켜기" in m for m in self.logs), not ok); self.assertFalse(self.c.flags["busy"] or self.c.flags["rebooting"])
+        # 쓰지 못했으면 다시 켜지 않는다
+        self.runs.clear()
+        with patch.object(self.c, "_run", self.fake_run(result=1)), patch.object(E, "mode_key", lambda: (E.FASTBOOT, ("", ""))): self.assertFalse(self.c.features_flash(("led",)))
+        self.assertNotIn(E.fb("reboot"), [c for c, _ in self.runs])
 
     def test_one_job_at_a_time_and_recovers_from_exception(self):
         inner = []
@@ -131,7 +170,7 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(self.runs[-1][0][-3:], ["--image-dir", "IMG", "--check"])
             self.assertIsNone(self.runs[-1][1])
             self.c.install_flash()
-        self.assertEqual(self.runs[1][1], {"PLF_CONFIRM": "FLASH"})
+        self.assertEqual(self.runs[2][1], {"PLF_CONFIRM": "FLASH"})
         self.assertTrue(self.c.flags["installed"])
         f = self.c.flags
         self.assertEqual(E.derive(None, f)["step"], "firstboot")

@@ -7,7 +7,7 @@ UI는 log 콜백만 넘기면 된다.
 """
 import ctypes, html, os, re, sys, tempfile, threading, time, subprocess, glob, shutil, hashlib
 
-VERSION = "v1.4"
+VERSION = "v1.5"
 # 이 프로그램이 설치하는 판: LineageOS 23.2 구글 포함판(플레이스토어). 이미지 manifest 의 gsi_sha256 과 대조한다.
 GSI_SHA256 = "22b3c069445cc3d54819361a1636f7b27ff455dc547f300b868cecddb1b2e22d"
 BUILD_SPACE = 13 * 10**9         # 설치 이미지를 만드는 동안 쓰는 공간(실측 + 여유)
@@ -89,6 +89,9 @@ FEATURES = [("led", "옆면 불빛 조절", "설정과 빠른 설정에서 색, 
             ("quiet", "터치할 때 지직거림 줄이기", "터치음을 꺼서 스피커 잡음을 막습니다"),
             ("fast", "화면 전환 빠르게", "화면이 바뀌는 움직임을 짧게 해서 답답함을 줄입니다"),
             ("nolock", "잠금 화면 없이 바로 시작", "켜지면 밀어서 열 필요 없이 홈 화면이 바로 나옵니다")]
+# 켜질 때 나오는 화면 (flash_screen.py 의 이름과 같다). 따로 고르지 않으면 고버스TV 화면이 들어간다.
+SCREENS = {"goverse": "유튜브 고버스TV", "original": "원래 화면"}
+CHANNEL = "https://www.youtube.com/@goverse82"
 def feature_names(chosen):
     return ", ".join(n for k, n, _ in FEATURES if k in chosen) or "없음"
 
@@ -189,6 +192,14 @@ def writer_running():
         try: return "PLF02 RAM write" in read_product(d, usb.util, tries=4)
         finally: usb.util.dispose_resources(d)
     except Exception: return False
+
+def lineage_on():
+    """켜져 있는 단말기가 리니지OS인가(adb)."""
+    return bool(out(adb("shell", "getprop", "ro.lineage.version")))
+
+def lineage_in():
+    """작업 모드의 단말기에 설치 파일과 같은 리니지OS가 들어 있는가. 읽기만 한다."""
+    return bool(CFG["install_out"]) and run_stream(py("flash_features.py", "--image-dir", CFG["install_out"], "--features", "", "--check"), {}, lambda *_: None) == 0
 
 def mode_key():
     try:
@@ -359,6 +370,11 @@ def _derive(mode, flags):
         return page("connect", "단말기를 찾았습니다", "아래 버튼을 누르면 단말기가 다시 켜지면서 작업 모드로 들어갑니다. 저장된 내용은 바뀌지 않습니다.", pill=vidpid,
                     btn=("작업 모드로 들어가기", "connect", True))
     if mode == LOADER:
+        if flags.get("os") and not flags.get("reinstall"):      # 이미 설치한 단말기: 지워지는 설치보다 바꾸기를 앞에 둔다
+            scr = flags.get("screen")
+            return page("features", "리니지OS가 이미 설치되어 있습니다", "넣은 기능을 바꾸려면 아래 파란 단추를 누르세요. 앱과 저장된 내용은 그대로 둡니다.", kind="page", pill=vidpid,
+                        cards=[("ok", "✓", "켜질 때 나오는 화면: " + SCREENS[scr], "아직 들어가지 않았습니다. '기능 넣기·빼기'까지 마쳐야 들어갑니다", "골라 둠", None)] if scr else None,
+                        btn=("기능 넣기·빼기", "change", True), btn2=("처음부터 다시 설치", "reinstall"), note="<b>'처음부터 다시 설치'는 단말기 안의 앱·사진·설정을 모두 지웁니다.</b>")
         if not flags.get("backup_done"):
             have = all(map(os.path.exists, dumps()))
             return page("backup", "백업을 확인합니다" if have else "단말기 전체를 백업합니다",
@@ -370,7 +386,7 @@ def _derive(mode, flags):
                         btn=("설치 파일 만들기", "build", True), btn2=("이미 만든 폴더 고르기", "pick_image"))
         if flags.get("features") is None:
             return page("features", "함께 넣을 기능을 고르세요", "고르지 않아도 리니지OS는 그대로 설치됩니다. 나중에 '기능 넣기·빼기'로 바꿀 수 있습니다.", kind="choose", pill=vidpid,
-                        btn=("⑤ 설치로 넘어가기", "features_ok", True), btn2=("기본 OS만 설치", "features_none"))
+                        btn=("⑤ 설치로 넘어가기", "features_ok", True), btn2=("추가 기능 없이 설치", "features_none"))
         chosen = flags["features"]
         return page("install", "설치할 준비가 끝났습니다", "먼저 점검한 뒤, 한 번 더 물어보고 설치합니다.", kind="page", pill=vidpid,
                     cards=[("ok", "✓", "순정 백업 2개", "두 백업이 똑같습니다", "확인함", None), ("ok", "✓", "내 단말기용 설치 파일", "LineageOS 23.2 · 구글 포함판", "준비됨", None),
@@ -388,7 +404,8 @@ class Controller:
                       "restoring": False, "rebooting": False, "installed": False, "restored": False,
                       "featuring": False, "featured": False, "preparing": False, "finished": False,
                       "writer_up": None, "stage": None, "pct": None, "problem": "", "fetch": self.fetch,
-                      "prep_ok": None, "features": None, "stage_at": None, "detail": "", "doing": "", "lost": False, "update": None}   # features: 고른 기능(아직 안 골랐으면 None)
+                      "prep_ok": None, "features": None, "stage_at": None, "detail": "", "doing": "", "lost": False, "update": None,
+                      "screen": None, "screen_now": "", "os": None, "reinstall": False}   # features: 고른 기능(아직 안 골랐으면 None), screen: 따로 고른 켜지는 화면, screen_now: 단말기에서 읽은 화면
         self.proc_box = {"p": None}
         self.stop, self.why, self.helper = threading.Event(), "", None
         self.stop_file = os.path.join(tempfile.gettempdir(), "plf02wh-stop-%d" % os.getpid())
@@ -454,9 +471,16 @@ class Controller:
         if mode != LOADER: self.flags["writer_up"] = None
         if mode is not None and not self.flags["busy"]: self.flags["lost"] = False
         if self.flags["busy"]: return
+        if mode != LOADER: self.flags.update(os=None, reinstall=False)
         if mode == LOADER and self.flags["writer_up"] is None: self.flags["writer_up"] = writer_running()
+        if mode == LOADER and self.flags["writer_up"] and self.flags["os"] is None and self.flags["prep_ok"] is not False:
+            self._job(self._look, doing="단말기에 무엇이 들어 있는지 보는 중")
         if mode == BOOTED and self.flags["installed"]:
             self.flags["installed"] = False; self.flags["finished"] = True
+
+    def _look(self):
+        """작업 모드에서 리니지OS가 이미 들어 있는지 본다. 켜져 있을 때 이미 알았으면 다시 읽지 않는다."""
+        self.flags["os"] = bool(self.flags["os"]) or (image_ready() and lineage_in())
 
     def free(self):
         """아직 아무 일도 시작하지 않았는가. 이때만 프로그램을 새 판으로 바꾼다."""
@@ -497,6 +521,7 @@ class Controller:
             if not self._until(up, 300): return self._fail("단말기가 응답하지 않습니다. 토스 단말기를 한 대만 연결하고, 단말기 화면에서 USB 디버깅을 '허용'해 주세요")
             if mode_key()[0] is None: continue
             self._stage(stage); self._run(adb("shell", "sync"))
+            self.flags["os"] = self.flags["os"] or lineage_on()
             if self._run(adb("reboot", target)) != 0:
                 if mode_key()[0] is None: continue
                 return self._fail("단말기를 작업 상태로 바꾸지 못했습니다")
@@ -563,9 +588,9 @@ class Controller:
         return self._go(target, mode, stage) and (self._until(lambda: usb_driver.ready(code) and self._alive(code), 15) or self._fail("드라이버를 바꿨지만 단말기를 읽지 못했습니다"))
 
     def _connect(self):
-        self.helper, first = None, "2207:330C"
+        self.helper, first = None, "2207:330C"; self.flags.update(os=None, reinstall=False)
         try:
-            if mode_key()[0] == LOADER and writer_running(): self.flags["writer_up"] = True; return True
+            if mode_key()[0] == LOADER and writer_running(): self._look(); self.flags["writer_up"] = True; return True
             need = not os.path.exists(CFG["writer_uimage"])
             if need or not usb_driver.known(first):
                 if not self._go("loader", LOADER, "first") or not self._driver(first, "loader", LOADER, "first"): return False
@@ -579,7 +604,7 @@ class Controller:
             self._stage("load")
             if self._run(py("enter_writer_rawboot.py", CFG["writer_uimage"])) != 0 or not self._until(writer_running, 15):
                 return self._fail("임시 프로그램을 올리지 못했습니다. 다시 해 주세요")
-            self.flags["writer_up"] = True; return True
+            self._look(); self.flags["writer_up"] = True; return True
         finally:
             if self.helper:
                 with open(self.helper[1], "w"): pass      # 관리자 권한으로 도는 도우미를 끝낸다
@@ -679,6 +704,7 @@ class Controller:
         def go():
             chosen = self.flags["features"] or ()
             if chosen and self._run(self._feature_cmd(chosen, "--verify-only")) != 0: return False
+            if self.screen() == "goverse" and self._run(self._screen_cmd("goverse", "--verify-only")) != 0: self.log("y", "켜지는 화면은 준비되지 않아 원래 화면으로 설치됩니다")
             return self._run(py("flash_lineage.py", "--image-dir", CFG["install_out"], "--check")) == 0
         return self._job(go, doing="설치해도 되는지 점검하는 중")
 
@@ -686,15 +712,26 @@ class Controller:
     def _feature_cmd(chosen, *more):
         return py("flash_features.py", "--image-dir", CFG["install_out"], "--features", ",".join(chosen), *more)
 
+    def screen(self):
+        """설치할 때 넣을 켜지는 화면."""
+        return self.flags["screen"] or "goverse"
+
+    @staticmethod
+    def _screen_cmd(screen, *more):
+        return py("flash_screen.py", "--image-dir", CFG["install_out"], "--screen", screen, *more)
+
     def features_read(self):
         """단말기에 지금 들어 있는 기능(읽기 전용). 못 읽으면 False, 알 수 없는 내용이면 None."""
-        got = []
+        got = []; self.flags["screen_now"] = ""
         def log(tag, text):
             if text.startswith("[들어 있는 기능]"): got.append(text.split("]", 1)[1].strip())
+            if text.startswith("[켜지는 화면]"): self.flags["screen_now"] = text.split("]", 1)[1].strip()
             self.log(tag, text)
         def go():
             self.log("t", "지금 들어 있는 기능을 읽는 중…")
-            return run_stream(self._feature_cmd((), "--check"), {"PLF_STOP_FILE": self.stop_file}, log, self.proc_box) == 0
+            if run_stream(self._feature_cmd((), "--check"), {"PLF_STOP_FILE": self.stop_file}, log, self.proc_box) != 0: return False
+            run_stream(self._screen_cmd("goverse", "--check"), {"PLF_STOP_FILE": self.stop_file}, log, self.proc_box)      # 못 읽으면 화면은 건드리지 않는다
+            return True
         if not self._job(go, doing="단말기에 든 기능을 읽는 중") or not got: return False
         if got[-1] == "모름": return None
         return tuple(k for k, _, _ in FEATURES if k in got[-1].split(","))
@@ -704,14 +741,14 @@ class Controller:
         self.log("t", "기능 바꾸기 전 점검…")
         return self._job(lambda: self._run(self._feature_cmd(chosen, "--check")) == 0, doing="바꿔도 되는지 점검하는 중")
 
-    def features_flash(self, chosen):
-        """기능만 바꾼다. 반드시 features_check 통과 + UI 확인 후 호출."""
-        return self._job(lambda: self._write("featuring", "featured", "기능 바꾸기 완료", chosen, "FEATURES"), "featuring")
+    def features_flash(self, chosen, screen=None):
+        """기능만 바꾼다. screen 을 주면 켜지는 화면도 바꾼다. 반드시 features_check 통과 + UI 확인 후 호출."""
+        return self._job(lambda: self._write("featuring", "featured", "기능 바꾸기 완료", chosen, "FEATURES", screen), "featuring")
 
     def install_flash(self):
         """실제 설치. 반드시 install_check 통과 + UI 확인 후 호출. (스크립트가 쓰기 직전에 다시 점검한다)"""
         return self._job(lambda: self._write(
-            "flashing", "installed", "설치 완료", ["--image-dir", CFG["install_out"]], "FLASH"), "flashing")
+            "flashing", "installed", "설치 완료", ["--image-dir", CFG["install_out"]], "FLASH", "goverse" if self.screen() == "goverse" else None), "flashing")
 
     def restore_check(self):
         """순정 복구 전 점검(읽기 전용)."""
@@ -729,8 +766,9 @@ class Controller:
         return self._job(lambda: self._write(
             "restoring", "restored", "순정 복구 완료", ["--restore", self.dump_paths()[0]], "RESTORE"), "restoring")
 
-    def _write(self, active, done, msg, args, confirm):
+    def _write(self, active, done, msg, args, confirm, screen=None):
         self.flags["installed"] = self.flags["restored"] = self.flags["featured"] = False
+        if confirm != "FEATURES": self.flags["os"] = False      # 설치·복구가 도중에 멈춘 단말기를 '이미 설치됨'으로 보여 주지 않는다
         self.flags["doing"] = {"FEATURES": "기능을 쓰고 확인하는 중", "FLASH": "단말기에 쓰고 확인하는 중"}.get(confirm, "순정으로 되돌려 쓰는 중"); self._stage("write")
         cmd = self._feature_cmd(args) if confirm == "FEATURES" else py("flash_lineage.py", *args)
         if self._run(cmd, {"PLF_CONFIRM": confirm}) != 0:
@@ -741,15 +779,28 @@ class Controller:
             self.log("t", "기능 넣는 중: " + feature_names(chosen))
             if self._run(self._feature_cmd(chosen), {"PLF_CONFIRM": "FEATURES"}) != 0:
                 self.log("y", "리니지OS 설치는 끝났지만 기능을 넣지 못했습니다. 켜진 뒤 '기능 넣기·빼기'로 다시 넣을 수 있습니다")
+        if screen:                                     # 갓 설치한 OS에는 원래 화면이 들어 있다
+            self._stage("write"); self.flags["doing"] = "켜지는 화면을 넣는 중"
+            self.log("t", "켜지는 화면 넣는 중: " + SCREENS[screen])
+            code = self._run(self._screen_cmd(screen), {"PLF_CONFIRM": "SCREEN"})
+            if code == 2: return self._fail("켜지는 화면을 쓰다 끊겼습니다. 전원을 뽑지 말고 같은 작업을 다시 시도하세요")
+            if code: self.log("y", "켜지는 화면은 바꾸지 못했습니다. 단말기는 그대로 쓸 수 있습니다")
         self.flags["rebooting"] = True; self.flags[done] = True; self.flags[active] = False
         self._stage("boot"); self.flags["doing"] = "단말기가 켜지기를 기다리는 중"
         self.stop.clear()
         self.log("g", msg + " — 재부팅합니다")
         if self._run(py("device_reset.py")) == 0:
             self.log("y", "1~2분 기다리면 켜집니다. 전원을 끊지 마세요" if confirm == "FEATURES" else "첫 부팅은 5~15분 걸립니다. 전원을 끊지 마세요")
+            if not self._keep_booting(): self.log("y", "저절로 이어 켜지 못했습니다. 화면의 '계속 켜기'를 눌러 주세요")
         else:
             self.log("y", "자동 재부팅이 안 됐습니다. 기록은 끝났으니 전원을 뽑았다 꽂아 주세요")
         return True
+
+    def _keep_booting(self):
+        """다시 켠 뒤 fastboot 화면에서 멈추는 일이 잦다. 그때는 한 번만 이어 켠다(저장된 내용은 바뀌지 않는다)."""
+        self._until(lambda: mode_key()[0] in (ANDROID, BOOTED, FASTBOOT), 40)
+        if mode_key()[0] != FASTBOOT: return True
+        self.log("t", "켜지다가 멈춰서 이어서 켭니다"); return self._run(fb("reboot")) == 0
 
     def continue_boot(self):
         return self.reboot_normal(FASTBOOT)
@@ -762,9 +813,7 @@ class Controller:
             if mode == LOADER:
                 self.log("t", "기기를 정상으로 되돌리는 중(로더 리셋)…")
                 if self._run(py("device_reset.py")) != 0: return self._fail("자동으로 되돌리지 못했습니다. 단말기 전원을 뽑았다 꽂아 주세요")
-                # 가끔 fastboot 화면에서 멈추므로, 그때는 한 번 더 켜 준다
-                self._until(lambda: mode_key()[0] in (ANDROID, BOOTED, FASTBOOT), 40)
-                return self._run(fb("reboot")) == 0 if mode_key()[0] == FASTBOOT else True
+                return self._keep_booting()
             self.log("t", "지금은 되돌릴 작업이 없습니다."); return False
         return self._job(go, doing="단말기를 평소대로 다시 켜는 중")
 

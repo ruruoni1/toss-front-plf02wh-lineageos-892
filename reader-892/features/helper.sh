@@ -41,7 +41,7 @@ quiet() {
     if [ $from -le $to ]; then [ $t -ge $from ] && [ $t -lt $to ]
     else [ $t -ge $from ] || [ $t -lt $to ]; fi
 }
-# An app wins only while allowed and only if it wrote after the last change in Settings.
+# An app wins only if allowed and newer than Settings.
 refresh() {
     ok "$SYS/conf" || { apply "$APP/cmd"; return; }
     conf
@@ -50,9 +50,19 @@ refresh() {
         echo 0 > $L/red/blink; echo 0 > $L/green/blink; apply "$APP/cmd"
     else put $red $green $blink; fi
 }
+# Google registration number, only on request over USB.
+gsf() {
+    r=; umask 077
+    for p in gms gsf; do for w in "" -wal; do
+        f=/data/data/com.google.android.$p/databases/gservices.db$w
+        v=$(grep -aoE 'android_id[0-9]{15,20}' $f | tail -n 1)
+        r="$r ${v#android_id}"; [ -r $f ] && r="$r."
+    done; done
+    rm -f "$ADB/out"; echo "$r" > "$ADB/out"; chown shell "$ADB/out"
+}
 # inotifyd calls: EVENT DIR FILE (only EVENT DIR when DIR is deleted)
 if [ $# -gt 0 ]; then
-    case "$2/${3:-}" in "$ADB/cmd") apply "$ADB/cmd" ;; */cmd|*/conf) refresh ;; esac
+    case "$2/${3:-}" in "$ADB/cmd") apply "$ADB/cmd" ;; "$ADB/gsf") gsf ;; */cmd|*/conf) refresh ;; esac
     exit 0
 fi
 # One-time defaults chosen in the installer. Later changes by the user are kept.
@@ -68,7 +78,7 @@ defaults() {
     s=; want "$OPTS" fast && ! want "$old" fast && s=0.5
     want "$old" fast && ! want "$OPTS" fast && s=1
     [ -n "$s" ] && for k in window_animation_scale transition_animation_scale animator_duration_scale; do settings put global $k $s; done
-    # Only the swipe screen is skipped. A PIN or pattern set by the user still works.
+    # Skips only the swipe screen, never a PIN or pattern.
     s=; want "$OPTS" nolock && ! want "$old" nolock && s=true
     want "$old" nolock && ! want "$OPTS" nolock && s=false
     [ -n "$s" ] && locksettings set-disabled $s && [ $s = true ] && wm dismiss-keyguard
@@ -83,7 +93,7 @@ watch() {
         sleep 5
     done
 }
-say "start $(id -u) v4"
+say "start $(id -u) v5"
 defaults
 watch "$ADB" &
 watch "$APP" &

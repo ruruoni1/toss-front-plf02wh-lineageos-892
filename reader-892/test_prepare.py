@@ -117,6 +117,42 @@ class Connect(Base):
             self.assertEqual((len(p.cmds), p.mode), (want, A))
 
 
+class AlreadyInstalled(Base):
+    """이미 리니지OS가 든 단말기에는 지워지는 설치보다 '기능 넣기·빼기'를 앞에 보여 준다."""
+    def look(self, found, image=True, **flags):
+        self.phone().mode = L; self.c.flags.update(writer_up=True, prep_ok=True, os=None, **flags)
+        E.CFG["install_out"] = "IMG" if image else ""
+        with patch.object(E, "lineage_in", lambda: found), patch.object(E, "image_ready", lambda: image): self.c.seen(L)
+        return E.derive(L, self.c.flags)
+
+    def test_installed_device_offers_change_first(self):
+        d = self.look(True); self.assertEqual((d["btn"][1], d["btn2"][1]), ("change", "reinstall")); self.assertIn("이미 설치", d["lab"]); self.assertIn("지웁니다", d["note"])
+        self.assertFalse(self.c.flags["busy"]); self.assertIsNone(d["cards"])
+        self.c.flags["screen"] = "original"; self.assertIn(E.SCREENS["original"], E.derive(L, self.c.flags)["cards"][0][2])
+
+    def test_reinstall_goes_to_old_path_and_forgets_after_disconnect(self):
+        self.look(True); self.c.flags["reinstall"] = True; self.assertEqual(E.derive(L, self.c.flags)["btn"][1], "backup")
+        self.c.seen(A); self.assertEqual((self.c.flags["os"], self.c.flags["reinstall"]), (None, False))
+
+    def test_stock_or_no_image_keeps_install_path(self):
+        self.assertEqual(self.look(False)["btn"][1], "backup"); self.assertEqual(self.look(True, image=False)["btn"][1], "backup")
+
+    def test_does_not_look_before_prepare_page_is_done(self):
+        self.phone().mode = L; self.c.flags.update(writer_up=True, prep_ok=False)
+        with patch.object(self.c, "_look", side_effect=AssertionError): self.c.seen(L)
+
+    def test_connect_remembers_lineage_seen_while_on(self):
+        self.phone(vanish=(), known=("2207:330C", "18D1:D00D"))
+        with patch.object(E, "lineage_on", lambda: True), patch.object(E, "lineage_in", side_effect=AssertionError): self.assertTrue(self.c.connect(), self.logs)
+        self.c.seen(L); self.assertEqual(E.derive(L, dict(self.c.flags, prep_ok=True))["btn"][1], "change")
+
+    def test_broken_install_is_not_called_installed(self):
+        for confirm, want in (("FLASH", False), ("RESTORE", False), ("FEATURES", True)):
+            self.c.flags["os"] = True
+            with patch.object(self.c, "_run", lambda *a, **k: 1): self.c._write("flashing", "installed", "x", [], confirm)
+            self.assertEqual(self.c.flags["os"], want, confirm)
+
+
 class PowerNotice(Base):
     """단말기가 안 보이면 어느 단계에서든 화면이 전원을 다시 켜 달라고 말해야 한다."""
     def says(self, mode=None, **k):

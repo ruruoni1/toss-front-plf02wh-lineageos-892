@@ -25,3 +25,7 @@ reference-2026-12-21/luftaquila-plf-os-guide.md
 
 # 업데이트 서명 키 (절대 공개 금지)
 *.pem
+
+# 켜지는 화면 (직접 만든 것)
+!reader-892/features/bootanimation.zip
+!reader-892/features/splash.bin

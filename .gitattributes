@@ -2,3 +2,5 @@
 *.bat text eol=crlf
 reader-892/features/helper.* text eol=lf
 reader-892/features/*.apk binary
+reader-892/features/*.bin binary
+reader-892/features/*.zip binary

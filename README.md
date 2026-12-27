@@ -29,7 +29,7 @@
 
 ## 추가 기능
 
-볼륨 버튼이 없고 옆면 LED를 쓸 방법이 없던 점을 메우는 선택 기능입니다. 고르지 않으면 LineageOS만 그대로 설치됩니다.
+볼륨 버튼이 없고 옆면 LED를 쓸 방법이 없던 점을 메우는 선택 기능입니다. 고르지 않아도 LineageOS는 그대로 설치됩니다.
 
 | 기능 | 내용 |
 |---|---|
@@ -41,7 +41,7 @@
 
 ![단말기 설정에 추가된 화면](docs/device-features.png)
 
-이미 LineageOS(구글 포함판)를 설치한 기기는 작업 모드에서 **기능 넣기·빼기**를 누르세요. 지금 들어 있는 기능을 읽어 보여 주고, 하나씩 따로 넣거나 뺄 수 있습니다. 앱과 저장된 내용은 그대로 남습니다.
+이미 LineageOS(구글 포함판)를 설치한 기기는 작업 모드에서 파란 **기능 넣기·빼기**를 누르세요. **처음부터 다시 설치**는 앱과 내용을 모두 지우니 누르지 마세요. 지금 들어 있는 기능을 읽어 보여 주고, 하나씩 따로 넣거나 뺄 수 있습니다. 앱과 저장된 내용은 그대로 남습니다.
 
 ![기능 넣기·빼기 화면](docs/app-features.png)
 
@@ -49,6 +49,16 @@
 - **시험:** 실제 기기에서 v1.3까지의 네 기능 조합 16가지를 모두 기록하고 부팅해 메뉴와 설정값을 확인했습니다.
 - 잠금 화면 기능은 넣기 → 빼기 → 다시 넣기로 따로 확인했습니다. 빼면 잠금 화면은 그다음에 켤 때부터 다시 나옵니다.
 - 불빛과 소리 기능을 둘 다 빼면 골라 둔 불빛 색과 밝기는 지워집니다.
+
+### 켜질 때 나오는 화면
+
+이 프로그램으로 설치하면 켜질 때 토스 로고와 리니지OS 화면 대신 **유튜브 [고버스TV](https://www.youtube.com/@goverse82) 화면**이 나옵니다. 이 프로그램을 만든 채널이며, 화면의 QR로 채널에 들어갈 수 있습니다. 기능을 하나도 고르지 않아도 들어갑니다.
+
+<img src="reader-892/features/splash.png" width="180" alt="켜질 때 나오는 고버스TV 화면">
+
+- **다른 화면으로 바꾸고 싶으면** 유튜브나 쓰레드(@goverse82)로 문의하세요. 방법을 알려 드립니다.
+- 이미 설치한 단말기의 화면은 저절로 바뀌지 않습니다. 넣고 싶으면 **기능 넣기·빼기**에서 켜세요.
+- **바꾸는 곳:** boot 안의 로고 그림 두 장과 그 확인 값, 거기에 맞춰 다시 서명한 vbmeta, system 안의 `bootanimation.zip`뿐입니다. 쓰다가 잘못되면 직전 내용으로 되돌립니다.
 
 ## 결과
 
@@ -123,10 +133,11 @@ reader-892/                       도구 모음 (파이썬)
   build_writer.py                 쓰기가능 RAM 로더 빌드
   flash_lineage.py                ★ 구글 포함판 설치 · 순정 복구 + 되읽기 검증
   flash_features.py               ★ 추가 기능 넣기 · 빼기
-  features/                       추가 기능 파일 (설정 앱, 불빛 도우미)
+  flash_screen.py                 켜질 때 나오는 화면 넣기
+  features/                       추가 기능 파일 (설정 앱, 불빛 도우미, 켜지는 화면)
   plf_common.py                   USB 전송·파티션 표·쓰기 보호 공통 코드
   make_tool_backup.py             전체 백업 → tf-fw-tool 백업 폴더 변환
-  test_flash.py · test_engine.py · test_features.py · test_prepare.py · test_update.py  기기 없이 돌리는 자동 검사
+  test_flash.py · test_engine.py · test_features.py · test_screen.py · test_prepare.py · test_update.py  기기 없이 돌리는 자동 검사
   stage2b_flash.py                (기록용) 처음 성공한 구글 없는 판 설치 스크립트
   backup_full.py                  순정 eMMC 전체 백업
   enter_writer_rawboot.py         fastboot → writer 로더 적재
