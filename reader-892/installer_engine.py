@@ -7,7 +7,7 @@ UI는 log 콜백만 넘기면 된다.
 """
 import ctypes, html, os, re, sys, tempfile, threading, time, subprocess, glob, shutil, hashlib
 
-VERSION = "v1.5"
+VERSION = "v1.6"
 # 이 프로그램이 설치하는 판: LineageOS 23.2 구글 포함판(플레이스토어). 이미지 manifest 의 gsi_sha256 과 대조한다.
 GSI_SHA256 = "22b3c069445cc3d54819361a1636f7b27ff455dc547f300b868cecddb1b2e22d"
 BUILD_SPACE = 13 * 10**9         # 설치 이미지를 만드는 동안 쓰는 공간(실측 + 여유)
@@ -225,6 +225,7 @@ PREP = {   # 단계: (제목, 설명, 끝난 카드 수, 할 일)
 
 # 설치 파일 만들기: 도구가 내보내는 글 → 화면에 보일 말
 GONE = 75      # 다시 켜질 때 단말기가 안 보이는 시간은 보통 40초 안쪽. 이보다 길면 전원을 다시 켜 달라고 한다
+LEAVE = 20     # 다시 켜라고 시킨 뒤 평소 상태를 떠날 때까지 기다리는 시간(초)
 BUILD_STEPS = [("make_tool_backup", "백업에서 필요한 부분을 꺼내는 중"), ("GSI 준비", "받은 OS 파일의 압축을 푸는 중"), ("vendor fstab 수정", "내 단말기에 맞추는 중"),
                ("super.img 만들기", "설치 파일을 저장하는 중"), ("super.img 확인 완료", "마지막으로 확인하는 중")]
 
@@ -509,6 +510,7 @@ class Controller:
 
     def _go(self, target, mode, stage):
         """평소 상태까지 기다린 뒤 target 상태로 다시 켠다."""
+        out([CFG["adb"], "start-server"], 20)      # 처음 켤 때는 오래 걸려, 짧은 확인 명령이 시간 초과되지 않게 먼저 켜 둔다
         for _ in range(4):      # 도중에 전원을 다시 켜면 평소 상태로 돌아오므로 처음부터 다시 한다
             if mode_key()[0] == mode: return True
             if mode_key()[0] == FASTBOOT: self._run(fb("reboot"))
@@ -522,13 +524,27 @@ class Controller:
             if mode_key()[0] is None: continue
             self._stage(stage); self._run(adb("shell", "sync"))
             self.flags["os"] = self.flags["os"] or lineage_on()
-            if self._run(adb("reboot", target)) != 0:
-                if mode_key()[0] is None: continue
-                return self._fail("단말기를 작업 상태로 바꾸지 못했습니다")
-            self._until(lambda: mode_key()[0] != ANDROID, 20)
+            if not self._leave(target): return self._fail("단말기가 다시 켜라는 명령을 받지 않았습니다. 단말기 전원을 뽑았다 꽂은 뒤 다시 해 주세요")
             if self._seen_as((mode, ANDROID), 3600, stage) and mode_key()[0] == mode: return True
             if self.stop.is_set(): break
         return self._fail("단말기가 작업 상태로 들어가지 않았습니다. 다시 해 주세요")
+
+    def _leave(self, target):
+        """target 상태로 다시 켜라고 시킨다. 순정 892 는 'adb reboot' 를 거부하면서도 종료코드 0 을 돌려주므로,
+        종료코드가 아니라 단말기가 실제로 평소 상태를 떠났는지로 판단한다."""
+        for cmd in (adb("shell", "reboot", target), adb("reboot", target)):
+            t = threading.Timer(LEAVE, self._kill, (cmd,)); t.daemon = True; t.start()      # 연결이 끊길 때 adb 가 멈춰 있을 수 있다
+            try: self._run(cmd)
+            finally: t.cancel()
+            if self._until(lambda: mode_key()[0] != ANDROID, LEAVE): return True
+            if self.stop.is_set(): break
+        return False
+
+    def _kill(self, cmd):
+        p = self.proc_box.get("p")
+        if p and p.args == cmd:
+            try: p.terminate()
+            except OSError: pass
 
     def _seen_as(self, modes, seconds, stage):
         """단말기가 modes 상태로 보일 때까지 기다린다. 너무 오래 안 보이면 전원을 다시 켜 달라고 화면에 알린다."""
@@ -599,7 +615,7 @@ class Controller:
                     if self._run(py("make_loader.py", CFG["writer_uimage"])) != 0: return self._fail("단말기에서 재료를 읽지 못했습니다")
             if mode_key()[0] == LOADER:
                 self._stage("second"); self._run(py("device_reset.py"))
-                self._until(lambda: mode_key()[0] != LOADER, 20)
+                if not self._until(lambda: mode_key()[0] != LOADER, 20): return self._fail("단말기가 저절로 다시 켜지지 않았습니다. 단말기 전원을 뽑았다 꽂고, 화면이 켜지면 다시 해 주세요")
             if not self._go("bootloader", FASTBOOT, "second") or not self._driver("18D1:D00D", "bootloader", FASTBOOT, "second"): return False
             self._stage("load")
             if self._run(py("enter_writer_rawboot.py", CFG["writer_uimage"])) != 0 or not self._until(writer_running, 15):

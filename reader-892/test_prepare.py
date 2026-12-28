@@ -10,13 +10,14 @@ CODE = {L: "2207:330C", F: "18D1:D00D"}
 
 class Phone:
     """가짜 단말기와 가짜 PC 드라이버."""
-    def __init__(self, c, known=(), uac=True, vanish=(L,), count=1, build892=True, authorized=True, silent=False):
-        self.silent = silent
+    def __init__(self, c, known=(), uac=True, vanish=(L,), count=1, build892=True, authorized=True, silent=False, refuse=()):
+        self.silent, self.refuse = silent, refuse      # refuse: 거부하면서 종료코드 0 을 돌려주는 명령
         self.c, self.mode, self.known_, self.uac, self.vanish, self.count = c, A, set(known), uac, set(vanish), count
         self.writer, self.cmds, self.stages, self.helpers, self.build892, self.authorized, self.replugged = False, [], [], 0, build892, authorized, 0
 
     def run(self, cmd, env=None):
         t = " ".join(os.path.basename(x) for x in cmd); self.cmds.append(t)
+        if any(x in t for x in self.refuse): return 0
         if "reboot loader" in t: self.mode = L
         elif "reboot bootloader" in t: self.mode = F
         elif t.endswith("reboot") or "device_reset" in t: self.mode, self.writer = A, False
@@ -88,6 +89,23 @@ class Connect(Base):
     def test_prepared_pc_goes_straight(self):
         open(E.CFG["writer_uimage"], "wb").close(); p = self.phone(known=CODE.values()); self.assertTrue(self.c.connect())
         self.assertEqual((p.helpers, p.replugged), (0, 0)); self.assertFalse([x for x in p.cmds if "reboot loader" in x or "make_loader" in x])
+
+    def test_stock_refuses_plain_adb_reboot(self):
+        """순정 892: 'adb reboot' 는 거부하면서 종료코드 0. 'adb shell reboot' 만 통한다."""
+        p = self.phone(refuse=("-d reboot",)); self.assertTrue(self.c.connect(), self.logs); self.assertTrue(p.writer)
+        self.assertFalse([x for x in p.cmds if "-d reboot" in x])
+
+    def test_falls_back_when_shell_reboot_is_refused(self):
+        self.use(patch.object(E, "LEAVE", .1)); p = self.phone(refuse=("shell reboot",)); self.assertTrue(self.c.connect(), self.logs); self.assertTrue(p.writer)
+
+    def test_both_refused_says_so_and_stops(self):
+        self.use(patch.object(E, "LEAVE", .1)); p = self.phone(refuse=("reboot",)); self.assertFalse(self.c.connect())
+        self.assertIn("받지 않았습니다", self.c.flags["problem"]); self.assertEqual(len([x for x in p.cmds if "reboot" in x]), 2)
+
+    def test_stuck_reboot_command_is_ended(self):
+        import sys
+        self.use(patch.object(E, "LEAVE", .5)); self.use(patch.object(E, "adb", lambda *a: [sys.executable, "-c", "import time; time.sleep(30)"]))
+        self.use(patch.object(E, "mode_key", lambda: (A, None))); t = time.time(); self.assertFalse(self.c._leave("loader")); self.assertLess(time.time() - t, 10)
 
     def test_refused_permission(self):
         p = self.phone(uac=False); self.assertFalse(self.c.connect()); self.assertIn("아니요", self.c.flags["problem"]); self.assertEqual(p.helpers, 1); self.assertFalse(p.known_)

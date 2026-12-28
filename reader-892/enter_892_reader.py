@@ -85,7 +85,7 @@ def check_device():
 def execute(serial):
     print("[3] *** Fastboot 진입 + RAM boot (소유자 승인 하) — eMMC 쓰기 없음 ***")
     print("    reader v3: 패치 U-Boot 의 blk_dwrite/blk_derase 가 무력화돼 RAM 실행 중 쓰기 불가.")
-    r = run([ADB, "-s", serial, "reboot", "bootloader"])
+    r = run([ADB, "-s", serial, "shell", "reboot", "bootloader"])
     print("    adb reboot bootloader rc=", r.returncode, (r.stderr or "").strip())
     print("    소유자가 재열거 확인 후 직접 실행 권장:")
     print(f"      {FASTBOOT} getvar version-bootloader")
