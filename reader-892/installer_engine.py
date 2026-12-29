@@ -7,7 +7,7 @@ UI는 log 콜백만 넘기면 된다.
 """
 import ctypes, html, os, re, sys, tempfile, threading, time, subprocess, glob, shutil, hashlib
 
-VERSION = "v1.6"
+VERSION = "v1.7"
 # 이 프로그램이 설치하는 판: LineageOS 23.2 구글 포함판(플레이스토어). 이미지 manifest 의 gsi_sha256 과 대조한다.
 GSI_SHA256 = "22b3c069445cc3d54819361a1636f7b27ff455dc547f300b868cecddb1b2e22d"
 BUILD_SPACE = 13 * 10**9         # 설치 이미지를 만드는 동안 쓰는 공간(실측 + 여유)
@@ -115,7 +115,8 @@ def py(s, *a):
 def run_stream(cmd, env_extra, log, proc_box=None):
     env = dict(os.environ); env.update(env_extra or {})
     env["PYTHONUTF8"] = "1"; env["PYTHONIOENCODING"] = "utf-8"; env["PYTHONUNBUFFERED"] = "1"
-    log("t", "$ " + " ".join(os.path.basename(c) if os.path.sep in c else c for c in cmd))
+    short = " ".join(os.path.basename(c) if os.path.sep in c else c for c in cmd)
+    log("t", "$ " + short); diag("$ " + short)
     p = None
     try:
         p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -128,14 +129,128 @@ def run_stream(cmd, env_extra, log, proc_box=None):
             if line:
                 tag = "y" if any(k in line for k in ("실패", "FAIL", "오류", "불일치", "중단")) else \
                       ("g" if any(k in line for k in ("OK", "완료", "통과", "일치", "확인")) else "t")
-                log(tag, line)
+                log(tag, line); diag(line)
         p.wait()
     except Exception as e:
         log("y", "실행 실패: %s" % e); return 1
     finally:
         if proc_box is not None: proc_box["p"] = None
     log("g" if p.returncode == 0 else "y", "(종료코드 %d)" % p.returncode)
+    diag("(종료코드 %s)" % p.returncode)
     return p.returncode
+
+# ---- 진단 로그: 사용자가 '로그 보내기'를 누르면 분석용으로 구글 폼에 보낸다 -------
+#   폼: PLF02WH 설치 도우미 로그 (응답이 오면 만든 사람에게 메일 알림)
+LOG_FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSfiIDjmOKQ-5WOjUpNxwO_fOnNdzewMiO7qbX4uI4ehWSnwTg/formResponse"
+LOG_ENTRY = "entry.929138173"
+LOG_MAX = 45000
+_DIAG = []
+_DIAG_LOCK = threading.Lock()
+
+def _scrub(text):
+    """보내기 전에 고유 번호를 가린다: 일련번호, 구글 등록번호(GSF) 같은 긴 숫자."""
+    if not text: return text or ""
+    text = re.sub(r"FD07[0-9A-Za-z]+", "(일련번호)", text)
+    text = re.sub(r"(?<!\d)\d{12,}(?!\d)", "(가림)", text)
+    return text
+
+def diag(line):
+    """세션 동안 일어난 일을 분석용 버퍼에 쌓는다(화면 로그와 별개로 자세히)."""
+    try:
+        with _DIAG_LOCK:
+            _DIAG.append(time.strftime("%H:%M:%S ") + str(line))
+            if len(_DIAG) > 2000: del _DIAG[:len(_DIAG) - 2000]
+    except Exception:
+        pass
+
+def run_capture(cmd, timeout=10):
+    """읽기전용 명령 하나를 돌려 종료코드·출력·오류를 함께 진단 버퍼에 남긴다."""
+    short = " ".join(os.path.basename(c) if os.path.sep in c else c for c in cmd)
+    try:
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        rc, so, se = r.returncode, (r.stdout or "").strip(), (r.stderr or "").strip()
+    except subprocess.TimeoutExpired:
+        rc, so, se = None, "", "(시간 초과 %ds)" % timeout
+    except OSError as e:
+        rc, so, se = None, "", "(실행 실패: %s)" % e
+    tail = (" | " + so.replace("\n", " / ")) if so else ""
+    tail += (" | ERR " + se.replace("\n", " / ")) if se else ""
+    diag("$ %s  → rc=%s%s" % (short, rc, tail))
+    return rc, so, se
+
+def probe_connection():
+    """단말기 연결을 자세히 살핀다(읽기만). 무엇이 막혔는지 분류해 돌려준다.
+    state: none(안 보임)/unauthorized(허용 안 함)/offline/closed(명령이 즉시 닫힘=보안 모드 의심)/shell_err/shell_ok."""
+    _, devs, _ = run_capture([CFG["adb"], "devices", "-l"], 8)
+    low = devs.lower()
+    if "unauthorized" in low:
+        state = "unauthorized"
+    elif "offline" in low:
+        state = "offline"
+    elif re.search(r"\bdevice\b", low.split("\n", 1)[-1] if "\n" in low else low):
+        state = "device"
+    else:
+        state = "none"
+    closed = False
+    if state == "device":
+        _, so, se = run_capture([CFG["adb"], "-d", "shell", "echo", "__ok__"], 8)
+        blob = (so + " " + se).lower()
+        if "__ok__" in so:
+            state = "shell_ok"
+        elif "closed" in blob:
+            state, closed = "closed", True
+        elif "no devices" in blob or "not found" in blob:
+            state = "none"
+        elif se:
+            state = "shell_err"
+    return {"state": state, "closed": closed}
+
+def report_text(extra=""):
+    """지금 상태를 자세히 모아 분석용 로그 글을 만든다(고유 번호는 가린 뒤 돌려준다)."""
+    head = ["==== PLF02WH 설치 도우미 로그 %s ====" % VERSION,
+            "시각 " + time.strftime("%Y-%m-%d %H:%M:%S")]
+    try:
+        import platform
+        head.append("윈도우 " + platform.platform() + " / " + platform.machine())
+    except Exception:
+        pass
+    head.append("adb 경로 " + CFG["adb"])
+    if extra:
+        head.append("메모 " + extra)
+    head.append("---- 지금 다시 확인 ----")
+    run_capture([CFG["adb"], "version"], 8)
+    run_capture([CFG["adb"], "devices", "-l"], 8)
+    run_capture([CFG["adb"], "-d", "get-state"], 8)
+    run_capture([CFG["adb"], "-d", "shell", "echo", "__ok__"], 8)
+    run_capture([CFG["adb"], "-d", "shell", "getprop", "sys.boot_completed"], 8)
+    run_capture([CFG["adb"], "-d", "shell", "getprop", "ro.build.version.incremental"], 8)
+    run_capture([CFG["adb"], "-d", "shell", "getprop", "ro.lineage.version"], 8)
+    try:
+        head.append("USB 보이는 모드 " + (", ".join(usb_driver.present()) or "(없음)"))
+    except Exception:
+        pass
+    pc = probe_connection()
+    head.append("연결 판정 " + pc["state"] + (" — 명령이 즉시 닫힘(제조사 보안 모드 의심)" if pc["closed"] else ""))
+    head.append("---- 기록 ----")
+    with _DIAG_LOCK:
+        hist = list(_DIAG)
+    text = "\n".join(head + hist[-600:])
+    if len(text) > LOG_MAX:
+        text = text[:200] + "\n…(중간 생략)…\n" + text[-(LOG_MAX - 400):]
+    return _scrub(text)
+
+def send_report(text):
+    """로그 글을 구글 폼으로 보낸다. (성공여부, 메시지) 를 돌려준다. 보내기 전에 다시 한번 가린다."""
+    import urllib.request, urllib.parse
+    data = urllib.parse.urlencode({LOG_ENTRY: _scrub(text or "")[:LOG_MAX]}).encode("utf-8")
+    req = urllib.request.Request(LOG_FORM_URL, data=data,
+                                 headers={"User-Agent": "plf-installer", "Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return (200 <= getattr(r, "status", 200) < 400), "보냈습니다"
+    except Exception as e:
+        return False, str(e)
 
 # ---- 준비물 점검 ----------------------------------------------------------
 def prereq_check():
@@ -520,7 +635,13 @@ class Controller:
             def up():
                 if self._booted() or mode_key()[0] is None: return True
                 self.flags["stage"] = "allow" if "unauthorized" in out([CFG["adb"], "devices"]) else stage
-            if not self._until(up, 300): return self._fail("단말기가 응답하지 않습니다. 토스 단말기를 한 대만 연결하고, 단말기 화면에서 USB 디버깅을 '허용'해 주세요")
+            if not self._until(up, 300):
+                pc = probe_connection()
+                if pc["closed"]:
+                    return self._fail("이 단말기는 제조사(SUNMI) 보안 모드라 PC 명령이 막혀 있습니다. USB 디버깅을 '허용'해도 adb 명령이 열리지 않습니다(화면은 켜져 있어도 그렇습니다). 아래 '📄 로그 보내기'를 눌러 상태를 보내 주시면 푸는 방법을 확인해 드립니다")
+                if pc["state"] == "unauthorized":
+                    return self._fail("단말기 화면에 뜬 'USB 디버깅을 허용하시겠습니까?' 창에서 '허용'을 눌러 주세요")
+                return self._fail("단말기가 응답하지 않습니다. 토스 단말기를 한 대만 연결하고, 단말기 화면에서 USB 디버깅을 '허용'해 주세요. 계속 이러면 아래 '📄 로그 보내기'를 눌러 주세요")
             if mode_key()[0] is None: continue
             self._stage(stage); self._run(adb("shell", "sync"))
             self.flags["os"] = self.flags["os"] or lineage_on()

@@ -259,6 +259,7 @@ class Installer(QtWidgets.QWidget):
     sig_pick_features = Signal(object)
     sig_ask_flash = Signal()
     sig_ask_restore = Signal()
+    sig_log_done = Signal(bool, str)
 
     def __init__(self):
         super().__init__()
@@ -273,6 +274,7 @@ class Installer(QtWidgets.QWidget):
         self.sig_ask_features.connect(self.on_ask_features)
         self.sig_pick_features.connect(self.on_pick_features)
         self.sig_ask_restore.connect(self.on_ask_restore)
+        self.sig_log_done.connect(self._sendlog_done)
         f = self.ctrl.flags; f["prep_ok"] = False
         E.image_ready(); self.ctrl.fetch.look(E.have_tools(), not E.CFG["install_out"])
         self._build()
@@ -411,7 +413,10 @@ class Installer(QtWidgets.QWidget):
         self.change.clicked.connect(self.on_change)
         self.showlog = QtWidgets.QPushButton("자세한 기록"); self.showlog.setCheckable(True); self.showlog.setCursor(Qt.CursorShape.PointingHandCursor); self.showlog.setStyleSheet(self.recover.styleSheet())
         self.showlog.toggled.connect(lambda on: (self.log.setVisible(on), self.fill.setVisible(not on), self.showlog.setText("기록 닫기" if on else "자세한 기록")))
-        fl.addWidget(self.recover); fl.addWidget(self.change); fl.addWidget(self.cancel); fl.addWidget(self.showlog); fl.addStretch(1)
+        self.sendlog = QtWidgets.QPushButton("📄 로그 보내기"); self.sendlog.setCursor(Qt.CursorShape.PointingHandCursor); self.sendlog.setStyleSheet(self.recover.styleSheet())
+        self.sendlog.setToolTip("지금 상태를 만든 사람에게 보내 분석을 받습니다. 일련번호 같은 고유 번호는 가려서 보냅니다")
+        self.sendlog.clicked.connect(self.on_sendlog)
+        fl.addWidget(self.recover); fl.addWidget(self.change); fl.addWidget(self.cancel); fl.addWidget(self.showlog); fl.addWidget(self.sendlog); fl.addStretch(1)
         self.foot = QtWidgets.QLabel("", objectName="note"); self.foot.setStyleSheet("color:#55606d;font-size:12px;"); fl.addWidget(self.foot)
         cv.addWidget(foot)
 
@@ -722,6 +727,43 @@ class Installer(QtWidgets.QWidget):
         else:
             if self.ctrl.flags["update"]: self.ctrl.flags["update"].skip()
             self.ctrl.fetch.pause(); ev.accept()
+
+    def on_sendlog(self):
+        """지금 상태를 모아 분석용 로그를 만든 사람에게 보낸다(고유 번호는 가려서)."""
+        if getattr(self, "_sending", False):
+            return
+        if not self._ask("로그 보내기",
+                          "지금 단말기와 PC 상태를 '설치 도우미'를 만든 사람에게 보냅니다.\n"
+                          "무엇이 막혔는지 알아내 도와드리기 위해서입니다.\n\n"
+                          "• 일련번호 같은 고유 번호는 가려서 보냅니다\n"
+                          "• 비밀번호·사진·개인 파일은 보내지 않습니다\n\n보낼까요?"):
+            return
+        self._sending = True
+        self.sendlog.setEnabled(False); self.sendlog.setText("보내는 중…")
+        self.logq.put(("t", "로그를 모으는 중…"))
+        if not self.showlog.isChecked():
+            self.showlog.setChecked(True)
+
+        def work():
+            try:
+                note = self.ctrl.flags.get("problem") or ""
+                ok, msg = E.send_report(E.report_text(note))
+            except Exception as e:
+                ok, msg = False, str(e)
+            self.sig_log_done.emit(ok, msg)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _sendlog_done(self, ok, msg):
+        self._sending = False
+        self.sendlog.setEnabled(True); self.sendlog.setText("📄 로그 보내기")
+        if ok:
+            self._log_line("g", "로그를 보냈습니다. 고맙습니다 — 유튜브나 쓰레드(@goverse82)로 결과를 알려드립니다")
+            QtWidgets.QMessageBox.information(self, "보냈습니다",
+                                              "로그를 보냈습니다. 고맙습니다.\n막힌 원인을 확인해 유튜브나 쓰레드(@goverse82)로 알려드립니다.")
+        else:
+            self._log_line("y", "로그를 보내지 못했습니다(인터넷 연결을 확인해 주세요): " + msg)
+            QtWidgets.QMessageBox.warning(self, "보내지 못했습니다",
+                                          "로그를 보내지 못했습니다.\n인터넷 연결을 확인하고 다시 눌러 주세요.\n\n" + msg)
 
     def on_cancel(self):
         f = self.ctrl.flags
