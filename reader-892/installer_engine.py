@@ -7,7 +7,7 @@ UI는 log 콜백만 넘기면 된다.
 """
 import ctypes, html, os, re, sys, tempfile, threading, time, subprocess, glob, shutil, hashlib
 
-VERSION = "v1.7"
+VERSION = "v1.8"
 # 이 프로그램이 설치하는 판: LineageOS 23.2 구글 포함판(플레이스토어). 이미지 manifest 의 gsi_sha256 과 대조한다.
 GSI_SHA256 = "22b3c069445cc3d54819361a1636f7b27ff455dc547f300b868cecddb1b2e22d"
 BUILD_SPACE = 13 * 10**9         # 설치 이미지를 만드는 동안 쓰는 공간(실측 + 여유)
@@ -370,7 +370,7 @@ def page(step, lab, todo, kind="todo", btn=None, pill="—", sub="", lamp="blue"
 def derive(mode, flags):
     """지금 보여 줄 화면. 문제가 있었으면 맨 위에 주황색 카드를 붙인다."""
     d = _derive(mode, flags)
-    if flags.get("problem") and not flags.get("busy"):
+    if flags.get("problem") and not flags.get("busy") and flags.get("blocked") != "closed":
         d["cards"] = [("bad", "!", "멈춘 까닭", flags["problem"], "", None)] + list(d.get("cards") or [])
     return d
 
@@ -427,6 +427,16 @@ def _working(flags):
 def _derive(mode, flags):
     vidpid = ("%04x:%04x" % mode) if mode else "—"
     if flags.get("preparing") or flags.get("backing"): return dict(_working(flags), pill=vidpid)
+    if flags.get("blocked") == "closed" and not flags.get("busy"):      # USB 디버깅을 '허용'해도 명령이 막힌 상태: 안전한 조치부터 안내
+        return page("connect", "단말기가 PC 명령을 막고 있어요", "USB 디버깅을 '허용'해도 명령이 거부되는 상태입니다. 아래를 차례대로 해 주세요.",
+                    kind="page", alert=True, pill=vidpid,
+                    how=["단말기가 <b>평소 홈 화면까지</b> 완전히 켜졌는지 보세요. 로고에서 멈춰 있으면 전원을 뽑고 5초 뒤 다시 꽂아 끝까지 켭니다",
+                         "<b>개발자 옵션</b>에서 <b>USB 디버깅</b>을 <b>껐다가 다시</b> 켭니다",
+                         "바로 아래 <b>USB 디버깅 승인 취소</b>를 누른 뒤, USB를 뺐다 다시 꽂고 단말기 창에서 <b>허용</b>을 누릅니다",
+                         "토스 단말기 <b>한 대만</b> 연결하고, 되도록 <b>다른 USB 케이블·포트</b>로 꽂아 봅니다",
+                         "그런 다음 아래 <b>다시 시도</b>를 누릅니다"],
+                    note="위를 다 해봐도 똑같이 막히면, 아래 <b>📄 로그 보내기</b>를 눌러 주세요. 상태를 보고 푸는 방법을 알려 드립니다.",
+                    btn=("다시 시도", "connect", True))
     up = flags.get("update")
     if up and up.state and not flags.get("busy"):
         notes = "".join("<br>· " + html.escape(str(n)) for n in (up.info.get("notes") or [])[:6])
@@ -625,6 +635,7 @@ class Controller:
 
     def _go(self, target, mode, stage):
         """평소 상태까지 기다린 뒤 target 상태로 다시 켠다."""
+        self.flags["blocked"] = None       # 다시 시도할 때마다 막힘 안내를 지운다
         out([CFG["adb"], "start-server"], 20)      # 처음 켤 때는 오래 걸려, 짧은 확인 명령이 시간 초과되지 않게 먼저 켜 둔다
         for _ in range(4):      # 도중에 전원을 다시 켜면 평소 상태로 돌아오므로 처음부터 다시 한다
             if mode_key()[0] == mode: return True
@@ -638,7 +649,8 @@ class Controller:
             if not self._until(up, 300):
                 pc = probe_connection()
                 if pc["closed"]:
-                    return self._fail("이 단말기는 제조사(SUNMI) 보안 모드라 PC 명령이 막혀 있습니다. USB 디버깅을 '허용'해도 adb 명령이 열리지 않습니다(화면은 켜져 있어도 그렇습니다). 아래 '📄 로그 보내기'를 눌러 상태를 보내 주시면 푸는 방법을 확인해 드립니다")
+                    self.flags["blocked"] = "closed"    # 화면에 '막힘 풀기' 안내를 띄운다
+                    return self._fail("단말기가 PC 명령을 막고 있습니다. 화면 안내대로 해보고, 그래도 막히면 '📄 로그 보내기'를 눌러 주세요")
                 if pc["state"] == "unauthorized":
                     return self._fail("단말기 화면에 뜬 'USB 디버깅을 허용하시겠습니까?' 창에서 '허용'을 눌러 주세요")
                 return self._fail("단말기가 응답하지 않습니다. 토스 단말기를 한 대만 연결하고, 단말기 화면에서 USB 디버깅을 '허용'해 주세요. 계속 이러면 아래 '📄 로그 보내기'를 눌러 주세요")
