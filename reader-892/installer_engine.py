@@ -7,7 +7,7 @@ UI는 log 콜백만 넘기면 된다.
 """
 import ctypes, html, os, re, sys, tempfile, threading, time, subprocess, glob, shutil, hashlib
 
-VERSION = "v1.8"
+VERSION = "v1.9"
 # 이 프로그램이 설치하는 판: LineageOS 23.2 구글 포함판(플레이스토어). 이미지 manifest 의 gsi_sha256 과 대조한다.
 GSI_SHA256 = "22b3c069445cc3d54819361a1636f7b27ff455dc547f300b868cecddb1b2e22d"
 BUILD_SPACE = 13 * 10**9         # 설치 이미지를 만드는 동안 쓰는 공간(실측 + 여유)
@@ -206,10 +206,13 @@ def probe_connection():
             state = "shell_err"
     return {"state": state, "closed": closed}
 
-def report_text(extra=""):
+def report_text(extra="", name="", email=""):
     """지금 상태를 자세히 모아 분석용 로그 글을 만든다(고유 번호는 가린 뒤 돌려준다)."""
     head = ["==== PLF02WH 설치 도우미 로그 %s ====" % VERSION,
             "시각 " + time.strftime("%Y-%m-%d %H:%M:%S")]
+    name, email = (name or "").strip(), (email or "").strip()
+    if name or email:
+        head.append("보내는 분 %s / 연락처 %s" % (name or "(이름 없음)", email or "(연락처 없음)"))
     try:
         import platform
         head.append("윈도우 " + platform.platform() + " / " + platform.machine())
@@ -370,7 +373,7 @@ def page(step, lab, todo, kind="todo", btn=None, pill="—", sub="", lamp="blue"
 def derive(mode, flags):
     """지금 보여 줄 화면. 문제가 있었으면 맨 위에 주황색 카드를 붙인다."""
     d = _derive(mode, flags)
-    if flags.get("problem") and not flags.get("busy") and flags.get("blocked") != "closed":
+    if flags.get("problem") and not flags.get("busy") and flags.get("blocked") not in ("closed", "notstock"):
         d["cards"] = [("bad", "!", "멈춘 까닭", flags["problem"], "", None)] + list(d.get("cards") or [])
     return d
 
@@ -435,7 +438,15 @@ def _derive(mode, flags):
                          "바로 아래 <b>USB 디버깅 승인 취소</b>를 누른 뒤, USB를 뺐다 다시 꽂고 단말기 창에서 <b>허용</b>을 누릅니다",
                          "토스 단말기 <b>한 대만</b> 연결하고, 되도록 <b>다른 USB 케이블·포트</b>로 꽂아 봅니다",
                          "그런 다음 아래 <b>다시 시도</b>를 누릅니다"],
-                    note="위를 다 해봐도 똑같이 막히면, 아래 <b>📄 로그 보내기</b>를 눌러 주세요. 상태를 보고 푸는 방법을 알려 드립니다.",
+                    note="<b>위를 다 해봐도 똑같이 막히면</b> — 이 단말기에 이전 사용 때의 '보안 잠금'이 남아 있을 수 있어요. 이때는 <b>공장 초기화</b>로 풀립니다: 단말기 <b>하단의 「RECOV」 버튼을 누른 채 전원을 연결</b>하면 '지우는 중' 화면이 뜨면서 초기화됩니다(설치하면 어차피 다 지워지니 손해는 없어요). 초기화가 끝나면 USB 디버깅을 다시 켜고 아래 <b>다시 시도</b>를 눌러 주세요.<br>그래도 막히면 아래 <b>📄 로그 보내기</b>를 눌러 주세요.",
+                    btn=("다시 시도", "connect", True))
+    if flags.get("blocked") == "notstock" and not flags.get("busy"):      # 순정이지만 빌드 번호가 892가 아닌 다른 펌웨어
+        return page("connect", "이 단말기는 892 버전이 아니에요", "지금 설치본은 빌드 번호 '892' 전용이라, 이 단말기에는 맞지 않습니다. 아래 방법으로 빌드 번호를 확인해 알려 주시면 맞는 방법을 찾아 드릴게요.",
+                    kind="page", alert=True, pill=vidpid, image="version_guide.png",
+                    how=["단말기에서 <b>설정 → 기기 정보</b>로 들어갑니다",
+                         "목록에서 <b>빌드 번호</b>를 찾습니다",
+                         "거기 보이는 <b>숫자</b>를 유튜브나 쓰레드(@goverse82)로 알려 주세요"],
+                    note="메뉴가 안 보이거나 어려우면 아래 <b>📄 로그 보내기</b>를 눌러 주세요. 빌드 번호도 함께 보내집니다.",
                     btn=("다시 시도", "connect", True))
     up = flags.get("update")
     if up and up.state and not flags.get("busy"):
@@ -745,7 +756,9 @@ class Controller:
                 if not self._go("loader", LOADER, "first") or not self._driver(first, "loader", LOADER, "first"): return False
                 if need:
                     self._stage("make")
-                    if self._run(py("make_loader.py", CFG["writer_uimage"])) != 0: return self._fail("단말기에서 재료를 읽지 못했습니다")
+                    if self._run(py("make_loader.py", CFG["writer_uimage"])) != 0:
+                        if "892" in (self.why or ""): self.flags["blocked"] = "notstock"   # 순정이지만 빌드 번호가 892가 아님
+                        return self._fail("단말기에서 재료를 읽지 못했습니다")
             if mode_key()[0] == LOADER:
                 self._stage("second"); self._run(py("device_reset.py"))
                 if not self._until(lambda: mode_key()[0] != LOADER, 20): return self._fail("단말기가 저절로 다시 켜지지 않았습니다. 단말기 전원을 뽑았다 꽂고, 화면이 켜지면 다시 해 주세요")

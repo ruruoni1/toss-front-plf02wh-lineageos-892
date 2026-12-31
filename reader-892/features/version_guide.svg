@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 420" font-family="Malgun Gothic, 'Segoe UI', sans-serif">
+  <rect width="980" height="420" fill="#ffffff"/>
+
+  <!-- ===== 단말기 1: 설정 → 기기 정보 ===== -->
+  <g transform="translate(40,34)">
+    <rect x="0" y="0" width="200" height="320" rx="24" fill="#20262e"/>
+    <rect x="12" y="14" width="176" height="292" rx="12" fill="#f3f6fb"/>
+    <rect x="12" y="14" width="176" height="40" rx="12" fill="#2f6bff"/>
+    <rect x="12" y="42" width="176" height="12" fill="#2f6bff"/>
+    <text x="24" y="40" fill="#ffffff" font-size="13" font-weight="700">설정</text>
+    <rect x="24" y="72" width="152" height="32" rx="8" fill="#ffffff"/>
+    <text x="38" y="93" fill="#55606d" font-size="13">화면</text>
+    <rect x="24" y="112" width="152" height="32" rx="8" fill="#ffffff"/>
+    <text x="38" y="133" fill="#55606d" font-size="13">소리</text>
+    <!-- 기기 정보 강조 -->
+    <rect x="23" y="152" width="154" height="40" rx="9" fill="#e9f0ff" stroke="#ff3b30" stroke-width="3"/>
+    <text x="38" y="177" fill="#1f4fd0" font-size="15" font-weight="800">기기 정보</text>
+    <rect x="24" y="200" width="152" height="32" rx="8" fill="#ffffff"/>
+    <text x="38" y="221" fill="#55606d" font-size="13">앱 버전</text>
+    <circle cx="4" cy="4" r="20" fill="#2f6bff"/>
+    <text x="4" y="11" fill="#ffffff" font-size="22" font-weight="800" text-anchor="middle">1</text>
+  </g>
+  <text x="140" y="386" fill="#1b2330" font-size="17" font-weight="700" text-anchor="middle">설정 → 기기 정보</text>
+  <text x="140" y="408" fill="#6b7684" font-size="13" text-anchor="middle">기기 정보를 누르세요</text>
+
+  <!-- 화살표 1 -->
+  <g transform="translate(260,190)" fill="#2f6bff">
+    <path d="M0 -7 H46 V-16 L70 0 L46 16 V7 H0 Z"/>
+  </g>
+
+  <!-- ===== 단말기 2: 기기 정보 → 빌드 번호 ===== -->
+  <g transform="translate(390,34)">
+    <rect x="0" y="0" width="200" height="320" rx="24" fill="#20262e"/>
+    <rect x="12" y="14" width="176" height="292" rx="12" fill="#f3f6fb"/>
+    <rect x="12" y="14" width="176" height="40" rx="12" fill="#2f6bff"/>
+    <rect x="12" y="42" width="176" height="12" fill="#2f6bff"/>
+    <text x="24" y="40" fill="#ffffff" font-size="13" font-weight="700">기기 정보</text>
+    <rect x="24" y="72" width="152" height="34" rx="8" fill="#ffffff"/>
+    <text x="38" y="88" fill="#9aa4b0" font-size="10">모델명</text>
+    <text x="38" y="101" fill="#55606d" font-size="12" font-weight="700">p681x</text>
+    <rect x="24" y="114" width="152" height="34" rx="8" fill="#ffffff"/>
+    <text x="38" y="130" fill="#9aa4b0" font-size="10">안드로이드 버전</text>
+    <text x="38" y="143" fill="#55606d" font-size="12" font-weight="700">11</text>
+    <!-- 빌드 번호 강조 -->
+    <rect x="23" y="156" width="154" height="40" rx="9" fill="#e9f0ff" stroke="#ff3b30" stroke-width="3"/>
+    <text x="38" y="173" fill="#1f4fd0" font-size="12" font-weight="800">빌드 번호</text>
+    <text x="38" y="189" fill="#1f4fd0" font-size="12">여기에 숫자</text>
+    <rect x="24" y="204" width="152" height="34" rx="8" fill="#ffffff"/>
+    <text x="38" y="225" fill="#9aa4b0" font-size="11">보안 업데이트</text>
+    <circle cx="4" cy="4" r="20" fill="#2f6bff"/>
+    <text x="4" y="11" fill="#ffffff" font-size="22" font-weight="800" text-anchor="middle">2</text>
+  </g>
+  <text x="490" y="386" fill="#1b2330" font-size="17" font-weight="700" text-anchor="middle">빌드 번호 찾기</text>
+  <text x="490" y="408" fill="#6b7684" font-size="13" text-anchor="middle">목록에서 '빌드 번호'</text>
+
+  <!-- 화살표 2 -->
+  <g transform="translate(610,190)" fill="#2f6bff">
+    <path d="M0 -7 H46 V-16 L70 0 L46 16 V7 H0 Z"/>
+  </g>
+
+  <!-- ===== 단말기 3: 빌드 번호 값 ===== -->
+  <g transform="translate(740,34)">
+    <rect x="0" y="0" width="200" height="320" rx="24" fill="#20262e"/>
+    <rect x="12" y="14" width="176" height="292" rx="12" fill="#f3f6fb"/>
+    <rect x="12" y="14" width="176" height="40" rx="12" fill="#2f6bff"/>
+    <rect x="12" y="42" width="176" height="12" fill="#2f6bff"/>
+    <text x="24" y="40" fill="#ffffff" font-size="13" font-weight="700">기기 정보</text>
+    <!-- 빌드 번호 큰 강조 -->
+    <rect x="22" y="104" width="156" height="92" rx="12" fill="#fff3ee" stroke="#ff3b30" stroke-width="3"/>
+    <text x="100" y="134" fill="#1b2330" font-size="14" font-weight="700" text-anchor="middle">빌드 번호</text>
+    <text x="100" y="174" fill="#ff3b30" font-size="34" font-weight="800" text-anchor="middle">892</text>
+    <text x="100" y="236" fill="#9aa4b0" font-size="12" text-anchor="middle">(단말기마다 다름)</text>
+    <circle cx="4" cy="4" r="20" fill="#2f6bff"/>
+    <text x="4" y="11" fill="#ffffff" font-size="22" font-weight="800" text-anchor="middle">3</text>
+  </g>
+  <text x="840" y="386" fill="#1b2330" font-size="17" font-weight="700" text-anchor="middle">빌드 번호</text>
+  <text x="840" y="408" fill="#ff3b30" font-size="13" font-weight="700" text-anchor="middle">이 숫자를 알려주세요</text>
+</svg>

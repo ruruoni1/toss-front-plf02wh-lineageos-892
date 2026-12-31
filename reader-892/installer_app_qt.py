@@ -339,6 +339,8 @@ class Installer(QtWidgets.QWidget):
         self.sub = QtWidgets.QLabel("", objectName="sub"); self.sub.setStyleSheet("color:#55606d;font-size:12px;background:transparent;")
         mv.addWidget(self.lab); mv.addWidget(self.sub)
         self.todo = QtWidgets.QLabel(""); self.todo.setWordWrap(True); self.todo.setTextFormat(Qt.TextFormat.RichText); mv.addWidget(self.todo)
+        self.guide = QtWidgets.QLabel(); self.guide.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.guide.setStyleSheet("background:transparent;border:0;"); self.guide.setVisible(False); mv.addWidget(self.guide)
         self.cards, self.how = Rows(), Rows(); mv.addWidget(self.cards); mv.addWidget(self.how)
         self.noteBox = QtWidgets.QLabel(""); self.noteBox.setWordWrap(True); self.noteBox.setTextFormat(Qt.TextFormat.RichText)
         self.noteBox.setStyleSheet("background:#f6f8fc;border-radius:10px;padding:9px 13px;color:#47525f;font-size:12px;"); mv.addWidget(self.noteBox)
@@ -467,6 +469,7 @@ class Installer(QtWidgets.QWidget):
         self._big = big
         self.todo.setText(d["todo"]); self.todo.setStyleSheet(TODO_STYLE[d["kind"]] if d["kind"] in ("warn", "ok") else PLAIN)
         self.cards.cards(d.get("cards")); self.how.steps(d.get("how"))
+        img = d.get("image"); self._set_guide(img)
         self.noteBox.setText(d.get("note") or ""); self.noteBox.setVisible(bool(d.get("note"))); self.terms.setVisible(bool(d.get("terms")))
         ci = ORDER.index(d["step"])
         for idx, k in enumerate(ORDER):
@@ -516,6 +519,18 @@ class Installer(QtWidgets.QWidget):
         QtWidgets.QApplication.beep(); QtWidgets.QApplication.alert(self, 0)
         if self.isMinimized(): self.showNormal()
         self.raise_(); self.activateWindow()
+
+    def _set_guide(self, img):
+        """안내 그림(도식)을 보여 준다. 같은 그림이면 다시 그리지 않는다."""
+        if getattr(self, "_guide_now", "___") == img: return
+        self._guide_now = img
+        if img:
+            pm = QtGui.QPixmap(os.path.join(ASSETS, img))
+            if not pm.isNull():
+                pm = pm.scaledToWidth(960, Qt.TransformationMode.SmoothTransformation); pm.setDevicePixelRatio(2); self.guide.setPixmap(pm)
+            self.guide.setVisible(not pm.isNull())
+        else:
+            self.guide.setVisible(False)
 
     def eventFilter(self, obj, ev):
         if obj is self.ver and ev.type() in (QtCore.QEvent.Type.MouseButtonPress, QtCore.QEvent.Type.MouseButtonDblClick):
@@ -728,16 +743,31 @@ class Installer(QtWidgets.QWidget):
             if self.ctrl.flags["update"]: self.ctrl.flags["update"].skip()
             self.ctrl.fetch.pause(); ev.accept()
 
+    def _contact_dialog(self):
+        """로그를 보내기 전, 답장을 받을 이름·연락처를 (선택으로) 받는다. 취소면 None."""
+        dlg = QtWidgets.QDialog(self); dlg.setWindowTitle("로그 보내기"); dlg.setMinimumWidth(470); dlg.setStyleSheet("QDialog{background:white;}")
+        v = QtWidgets.QVBoxLayout(dlg); v.setContentsMargins(22, 20, 22, 18); v.setSpacing(12)
+        v.addLayout(words("지금 상태를 만든 사람에게 보냅니다",
+                          "무엇이 막혔는지 알아내 도와드리기 위해서예요.\n• 일련번호 같은 고유 번호는 가려서 보냅니다\n• 비밀번호·사진·개인 파일은 보내지 않습니다", size=16))
+        tip = QtWidgets.QLabel("답장을 받으시려면 아래를 적어 주세요 (선택 — 비워 두고 보내도 됩니다)")
+        tip.setWordWrap(True); tip.setStyleSheet("color:#1f4fd0;font-size:13px;font-weight:700;background:transparent;"); v.addWidget(tip)
+        name = QtWidgets.QLineEdit(); name.setPlaceholderText("이름 또는 별명"); name.setMinimumHeight(38)
+        mail = QtWidgets.QLineEdit(); mail.setPlaceholderText("이메일 또는 유튜브·쓰레드 아이디"); mail.setMinimumHeight(38)
+        for w in (name, mail):
+            w.setStyleSheet("QLineEdit{border:1px solid #cfd6e0;border-radius:9px;padding:6px 10px;font-size:14px;}QLineEdit:focus{border-color:#2f6bff;}"); v.addWidget(w)
+        box = QtWidgets.QDialogButtonBox(); box.addButton("보내기", QtWidgets.QDialogButtonBox.ButtonRole.AcceptRole); box.addButton("취소", QtWidgets.QDialogButtonBox.ButtonRole.RejectRole)
+        box.accepted.connect(dlg.accept); box.rejected.connect(dlg.reject); v.addWidget(box)
+        if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted: return None
+        return name.text(), mail.text()
+
     def on_sendlog(self):
         """지금 상태를 모아 분석용 로그를 만든 사람에게 보낸다(고유 번호는 가려서)."""
         if getattr(self, "_sending", False):
             return
-        if not self._ask("로그 보내기",
-                          "지금 단말기와 PC 상태를 '설치 도우미'를 만든 사람에게 보냅니다.\n"
-                          "무엇이 막혔는지 알아내 도와드리기 위해서입니다.\n\n"
-                          "• 일련번호 같은 고유 번호는 가려서 보냅니다\n"
-                          "• 비밀번호·사진·개인 파일은 보내지 않습니다\n\n보낼까요?"):
+        got = self._contact_dialog()
+        if got is None:
             return
+        name, email = got
         self._sending = True
         self.sendlog.setEnabled(False); self.sendlog.setText("보내는 중…")
         self.logq.put(("t", "로그를 모으는 중…"))
@@ -747,7 +777,7 @@ class Installer(QtWidgets.QWidget):
         def work():
             try:
                 note = self.ctrl.flags.get("problem") or ""
-                ok, msg = E.send_report(E.report_text(note))
+                ok, msg = E.send_report(E.report_text(note, name, email))
             except Exception as e:
                 ok, msg = False, str(e)
             self.sig_log_done.emit(ok, msg)
